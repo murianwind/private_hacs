@@ -208,6 +208,9 @@
     padding: 2px 8px; border-radius: 10px;
     flex-shrink: 0;
   }
+  /* 커밋 추적 모드에서만 클릭 가능 — 추적 브랜치 변경 모달을 연다 */
+  .branch-name-clickable { cursor: pointer; }
+  .branch-name-clickable:hover { background: rgba(3,169,244,.2); }
 
   /* 설치/최신 버전 정보 + 커밋 로그 링크: 2열 2행 (브랜치명과 별도 줄) */
   .branch-meta {
@@ -591,6 +594,21 @@
   </div>
 </div>
 
+<!-- 추적 브랜치 변경 모달 (커밋 추적 전용) -->
+<div class="modal-backdrop" id="branchChangeModal">
+  <div class="modal" style="max-width:420px">
+    <h2 id="branchChangeTitle">추적 브랜치 변경</h2>
+    <div class="branch-select-list" id="branchChangeList"></div>
+    <p style="font-size:12px;color:var(--text-secondary);margin-top:8px">
+      전환 후 설치 상태가 초기화됩니다. 새 브랜치로 다시 설치해야 적용됩니다.
+    </p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeBranchChangeModal()">취소</button>
+      <button class="btn btn-primary" id="branchChangeOkBtn" disabled onclick="confirmBranchChange()">전환</button>
+    </div>
+  </div>
+</div>
+
 <!-- 확인 모달 -->
 <div class="confirm-backdrop" id="confirmBackdrop">
   <div class="confirm-box">
@@ -928,6 +946,15 @@ function branchRowHTML(r) {
       + '<button class="btn btn-ghost btn-sm btn-remove" onclick="removeRepo(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">등록 해제</button>';
   }
 
+  // 브랜치명 클릭 → 추적 브랜치 변경. 커밋 추적(update_mode="commit") 등록만
+  // 지원한다 — 릴리즈 모드는 릴리즈/태그 자산으로 설치되어 "추적 브랜치"라는
+  // 개념이 없다(services.py의 _do_change_branch 참고).
+  const branchNameHtml = r.update_mode === 'commit'
+    ? '<span class="branch-name branch-name-clickable" title="클릭하여 추적 브랜치 변경" '
+      + 'onclick="openBranchChangeModal(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\',\'' + esc(r.repo_url) + '\')">'
+      + esc(r.branch) + '</span>'
+    : '<span class="branch-name">' + esc(r.branch) + '</span>';
+
   // 브랜치 행 구조:
   // [토글 1열 1-3행] | [브랜치명 + 최신/업데이트/모드 배지   2열 1행]
   //                  | [설치/최신 버전 + 커밋 로그 링크      2열 2행]
@@ -935,7 +962,7 @@ function branchRowHTML(r) {
   return '<div class="branch-row' + (inactive ? ' inactive' : '') + '">'
     + toggleHtml
     + '<div class="branch-label">'
-    +   '<span class="branch-name">' + esc(r.branch) + '</span>'
+    +   branchNameHtml
     +   statusBadge + sourceBadge + updateModeBadge
     + '</div>'
     + '<div class="branch-meta">' + installedBadge + latestBadge + releaseLink + '</div>'
@@ -1212,6 +1239,95 @@ async function confirmReleaseInstall() {
 function closeReleaseModal() {
   $el('releaseSelectModal').classList.remove('open');
   _releaseModalState = { componentId: null, branch: null, name: null, releases: [], selectedTag: null, installedVersion: null };
+}
+
+// ── 추적 브랜치 변경 모달 ──
+// 커밋 추적(update_mode="commit") 브랜치명을 클릭했을 때만 열린다
+// (branchRowHTML 참고). get_repo_info 서비스가 이미 branches 목록을
+// 반환하므로 별도 백엔드 조회 서비스 없이 재사용한다.
+let _branchChangeState = { componentId: null, branch: null, name: null, repoUrl: null, selectedBranch: null };
+
+async function openBranchChangeModal(componentId, branch, name, repoUrl) {
+  _branchChangeState = { componentId, branch, name, repoUrl, selectedBranch: null };
+  $el('branchChangeTitle').textContent = name + ' (' + branch + ') — 추적 브랜치 변경';
+  $el('branchChangeOkBtn').disabled = true;
+  $el('branchChangeList').innerHTML = '<div class="branch-loading"><div class="spinner"></div>브랜치 목록 불러오는 중...</div>';
+  $el('branchChangeModal').classList.add('open');
+
+  if (!repoUrl) {
+    $el('branchChangeList').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>저장소 주소를 확인할 수 없습니다.</p></div>';
+    return;
+  }
+
+  try {
+    const res = await wsSend({
+      type: 'call_service', domain: 'private_hacs', service: 'get_repo_info',
+      service_data: { repo: repoUrl }, return_response: true,
+    });
+    if (res.error) throw new Error(res.error.message || '조회 실패');
+    const info = (res.result && res.result.response) || res.response || {};
+    renderBranchChangeList(info.branches || []);
+  } catch (err) {
+    $el('branchChangeList').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>' + esc(err.message) + '</p></div>';
+  }
+}
+
+function renderBranchChangeList(allBranches) {
+  const { componentId, branch: currentBranch } = _branchChangeState;
+  if (!allBranches.length) {
+    $el('branchChangeList').innerHTML = '<div class="branch-loading">브랜치 정보를 불러오지 못했습니다.</div>';
+    return;
+  }
+  // 같은 component_id로 이미 등록된 다른 브랜치는 선택 불가(중복 등록 방지,
+  // services.py의 _do_change_branch 검증과 동일한 규칙).
+  const registeredElsewhere = new Set(
+    repos.filter(r => r.component_id === componentId && r.branch !== currentBranch).map(r => r.branch)
+  );
+  $el('branchChangeList').innerHTML = allBranches.map(b => {
+    const isCurrent = b === currentBranch;
+    const isRegistered = registeredElsewhere.has(b);
+    const disabled = isCurrent || isRegistered;
+    const cls = 'branch-select-item' + (disabled ? ' already-registered' : '');
+    const tag = isCurrent
+      ? '<span class="branch-item-tag">현재</span>'
+      : (isRegistered ? '<span style="font-size:11px;color:var(--text-secondary);margin-left:4px">등록됨</span>' : '');
+    const onclick = disabled ? '' : 'onclick="selectBranchChangeItem(this)"';
+    return '<div class="' + cls + '" data-branch="' + esc(b) + '" ' + onclick + '>'
+      + '<div class="branch-item-radio"></div>'
+      + '<span class="branch-item-name">' + esc(b) + '</span>'
+      + tag + '</div>';
+  }).join('');
+}
+
+function selectBranchChangeItem(el) {
+  const branch = el.dataset.branch;
+  $el('branchChangeList').querySelectorAll('.branch-select-item').forEach(i => i.classList.remove('selected'));
+  el.classList.add('selected');
+  _branchChangeState.selectedBranch = branch;
+  $el('branchChangeOkBtn').disabled = !branch;
+}
+
+async function confirmBranchChange() {
+  const { componentId, branch, name, selectedBranch } = _branchChangeState;
+  if (!selectedBranch) return;
+  closeBranchChangeModal();
+  const key = componentId + '@' + branch;
+  busyKeys.add(key); renderRepos();
+  toast(name + ' 추적 브랜치를 ' + selectedBranch + '(으)로 전환 중...', 'info');
+  try {
+    await callService('private_hacs', 'change_branch', { component_id: componentId, branch, new_branch: selectedBranch });
+    toast(name + ' 추적 브랜치가 ' + selectedBranch + '(으)로 전환되었습니다. 새 브랜치로 다시 설치해주세요.', 'success', 7000);
+    repos = await fetchRepos(); renderAll();
+  } catch (err) {
+    toast('브랜치 전환 실패: ' + err.message, 'error', 6000);
+  } finally {
+    busyKeys.delete(key); renderRepos();
+  }
+}
+
+function closeBranchChangeModal() {
+  $el('branchChangeModal').classList.remove('open');
+  _branchChangeState = { componentId: null, branch: null, name: null, repoUrl: null, selectedBranch: null };
 }
 
 // ── README 모달 ──

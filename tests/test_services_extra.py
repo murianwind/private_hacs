@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from custom_components.private_hacs.services import (
     _do_toggle_branch, _do_refresh, _do_uninstall,
     _do_get_repo_info, _do_get_releases, _do_get_readme,
-    _do_add_repo, _do_remove_repo,
+    _do_add_repo, _do_remove_repo, _do_change_branch,
 )
 from custom_components.private_hacs.const import DOMAIN, CONF_REPOS
 from custom_components.private_hacs.coordinator import make_entry_key
@@ -426,13 +426,169 @@ class TestDoRemoveRepoExtra:
 # async_register_services / async_unregister_services
 # ══════════════════════════════════════════════════════════════════════
 
+class TestDoChangeBranch:
+
+    @pytest.mark.asyncio
+    async def test_given_commit_mode_branch__when_changed__then_config_updated(self):
+        """
+        Given: main 브랜치가 커밋 추적(update_mode="commit")으로 등록됨
+        When:  _do_change_branch(branch="main", new_branch="dev") 호출
+        Then:  config entry의 해당 항목 branch가 "dev"로 바뀜
+        """
+        repos = [make_repo_item(branch="main", update_mode="commit")]
+        store = make_store()
+        github = AsyncMock()
+        coord = MagicMock()
+        coord.data = {make_entry_key("private_hacs", "main"): {"active": True}}
+        hass, entry, ed, coord = make_hass_for_services(repos, store, github, coord, coord.data)
+
+        with patch("custom_components.private_hacs.services.er") as mock_er:
+            mock_er.async_get.return_value = MagicMock(
+                async_get_entity_id=MagicMock(return_value=None)
+            )
+            await _do_change_branch(hass, "private_hacs", "main", "dev")
+
+        changed = next(r for r in entry.data[CONF_REPOS] if r["component_id"] == "private_hacs")
+        assert changed["branch"] == "dev"
+
+    @pytest.mark.asyncio
+    async def test_given_commit_mode_branch__when_changed__then_old_install_state_cleared(self):
+        """
+        Given: main 브랜치가 커밋 추적으로 등록되고 설치됨
+        When:  _do_change_branch(branch="main", new_branch="dev") 호출
+        Then:  store.async_remove_branch가 기존 브랜치(main)에 대해 호출됨
+               (새 브랜치는 재설치가 필요하므로 설치 상태를 가져오지 않는다)
+        """
+        repos = [make_repo_item(branch="main", update_mode="commit")]
+        store = make_store()
+        github = AsyncMock()
+        hass, entry, ed, coord = make_hass_for_services(repos, store, github)
+
+        with patch("custom_components.private_hacs.services.er") as mock_er:
+            mock_er.async_get.return_value = MagicMock(
+                async_get_entity_id=MagicMock(return_value=None)
+            )
+            await _do_change_branch(hass, "private_hacs", "main", "dev")
+
+        store.async_remove_branch.assert_called_once_with("private_hacs", "main")
+
+    @pytest.mark.asyncio
+    async def test_given_release_mode_branch__when_changed__then_raises_error(self):
+        """
+        Given: main 브랜치가 릴리즈 모드(update_mode="release")로 등록됨
+        When:  _do_change_branch 호출
+        Then:  HomeAssistantError 발생 (릴리즈 모드는 브랜치 전환 미지원)
+        """
+        repos = [make_repo_item(branch="main", update_mode="release")]
+        store = make_store()
+        github = AsyncMock()
+        hass, _, _, _ = make_hass_for_services(repos, store, github)
+
+        with pytest.raises(HomeAssistantError):
+            await _do_change_branch(hass, "private_hacs", "main", "dev")
+
+    @pytest.mark.asyncio
+    async def test_given_nonexistent_branch__when_changed__then_raises_error(self):
+        """
+        Given: 존재하지 않는 브랜치
+        When:  _do_change_branch 호출
+        Then:  HomeAssistantError 발생
+        """
+        repos = [make_repo_item(branch="main", update_mode="commit")]
+        store = make_store()
+        github = AsyncMock()
+        hass, _, _, _ = make_hass_for_services(repos, store, github)
+
+        with pytest.raises(HomeAssistantError):
+            await _do_change_branch(hass, "private_hacs", "nonexistent", "dev")
+
+    @pytest.mark.asyncio
+    async def test_given_new_branch_already_registered__when_changed__then_raises_error(self):
+        """
+        Given: main(커밋 추적), dev가 이미 같은 component_id로 등록됨
+        When:  _do_change_branch(branch="main", new_branch="dev") 호출
+        Then:  HomeAssistantError 발생 (중복 등록 방지)
+        """
+        repos = [
+            make_repo_item(branch="main", update_mode="commit", active=True),
+            make_repo_item(branch="dev", update_mode="commit", active=False),
+        ]
+        store = make_store()
+        github = AsyncMock()
+        hass, _, _, _ = make_hass_for_services(repos, store, github)
+
+        with pytest.raises(HomeAssistantError):
+            await _do_change_branch(hass, "private_hacs", "main", "dev")
+
+    @pytest.mark.asyncio
+    async def test_given_same_branch__when_changed__then_raises_error(self):
+        """
+        Given: main 브랜치가 커밋 추적으로 등록됨
+        When:  _do_change_branch(branch="main", new_branch="main") 호출
+        Then:  HomeAssistantError 발생 (전환할 필요 없음)
+        """
+        repos = [make_repo_item(branch="main", update_mode="commit")]
+        store = make_store()
+        github = AsyncMock()
+        hass, _, _, _ = make_hass_for_services(repos, store, github)
+
+        with pytest.raises(HomeAssistantError):
+            await _do_change_branch(hass, "private_hacs", "main", "main")
+
+    @pytest.mark.asyncio
+    async def test_given_blank_new_branch__when_changed__then_raises_error(self):
+        """
+        Given: main 브랜치가 커밋 추적으로 등록됨
+        When:  _do_change_branch(new_branch="  ") 호출
+        Then:  HomeAssistantError 발생
+        """
+        repos = [make_repo_item(branch="main", update_mode="commit")]
+        store = make_store()
+        github = AsyncMock()
+        hass, _, _, _ = make_hass_for_services(repos, store, github)
+
+        with pytest.raises(HomeAssistantError):
+            await _do_change_branch(hass, "private_hacs", "main", "   ")
+
+    @pytest.mark.asyncio
+    async def test_given_old_entity_registered__when_changed__then_entity_unregistered_and_recreated(self):
+        """
+        Given: main 브랜치가 커밋 추적으로 등록되고 update_entities에 엔티티가 있음,
+               entity registry에도 등록되어 있음
+        When:  _do_change_branch(branch="main", new_branch="dev") 호출
+        Then:  기존 엔티티가 async_remove(force_remove=True)로 제거되고,
+               entity registry에서도 제거되며, async_add_entities로 새 엔티티가 추가됨
+        """
+        repos = [make_repo_item(branch="main", update_mode="commit")]
+        store = make_store()
+        github = AsyncMock()
+        hass, entry, ed, coord = make_hass_for_services(repos, store, github)
+
+        old_entity = MagicMock()
+        old_entity.async_remove = AsyncMock()
+        ed["update_entities"] = {make_entry_key("private_hacs", "main"): old_entity}
+        ed["async_add_entities"] = MagicMock()
+
+        mock_ent_reg = MagicMock()
+        mock_ent_reg.async_get_entity_id = MagicMock(return_value="update.private_hacs_main_update")
+        mock_ent_reg.async_remove = MagicMock()
+
+        with patch("custom_components.private_hacs.services.er") as mock_er:
+            mock_er.async_get.return_value = mock_ent_reg
+            await _do_change_branch(hass, "private_hacs", "main", "dev")
+
+        old_entity.async_remove.assert_called_once_with(force_remove=True)
+        mock_ent_reg.async_remove.assert_called_once_with("update.private_hacs_main_update")
+        ed["async_add_entities"].assert_called_once()
+
+
 class TestRegisterServices:
 
     def test_given_no_services_registered__when_register__then_all_services_registered(self):
         """
         Given: 서비스 미등록 상태
         When:  async_register_services 호출
-        Then:  10개 서비스 모두 hass.services.async_register 호출
+        Then:  11개 서비스 모두 hass.services.async_register 호출
         """
         from custom_components.private_hacs.services import async_register_services
 
@@ -442,7 +598,7 @@ class TestRegisterServices:
 
         async_register_services(hass)
 
-        assert hass.services.async_register.call_count == 10
+        assert hass.services.async_register.call_count == 11
 
     def test_given_services_already_registered__when_register__then_skipped(self):
         """
@@ -464,7 +620,7 @@ class TestRegisterServices:
         """
         Given: 서비스 등록됨
         When:  async_unregister_services 호출
-        Then:  10개 서비스 모두 async_remove 호출
+        Then:  11개 서비스 모두 async_remove 호출
         """
         from custom_components.private_hacs.services import async_unregister_services
 
@@ -474,7 +630,7 @@ class TestRegisterServices:
 
         async_unregister_services(hass)
 
-        assert hass.services.async_remove.call_count == 10
+        assert hass.services.async_remove.call_count == 11
 
     def test_given_services_not_registered__when_unregister__then_skipped(self):
         """

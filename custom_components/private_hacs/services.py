@@ -30,6 +30,7 @@ _ADD_REPO      = "add_repo"
 _REMOVE_REPO   = "remove_repo"
 _TOGGLE_BRANCH = "toggle_branch"
 _SET_UPDATE_MODE = "set_update_mode"
+_CHANGE_BRANCH = "change_branch"
 _GET_REPO_INFO = "get_repo_info"
 _GET_README    = "get_readme"
 _GET_RELEASES  = "get_releases"
@@ -75,6 +76,13 @@ _SCHEMA_SET_UPDATE_MODE = vol.Schema(
         vol.Required("component_id"): cv.string,
         vol.Required("branch"): cv.string,
         vol.Required("update_mode"): vol.In(["release", "commit"]),
+    }
+)
+_SCHEMA_CHANGE_BRANCH = vol.Schema(
+    {
+        vol.Required("component_id"): cv.string,
+        vol.Required("branch"): cv.string,
+        vol.Required("new_branch"): cv.string,
     }
 )
 _SCHEMA_GET_REPO_INFO = vol.Schema({vol.Required("repo"): cv.string})
@@ -136,6 +144,11 @@ def async_register_services(hass: HomeAssistant) -> None:
             hass, call.data["component_id"], call.data["branch"], call.data["update_mode"]
         )
 
+    async def handle_change_branch(call: ServiceCall) -> None:
+        await _do_change_branch(
+            hass, call.data["component_id"], call.data["branch"], call.data["new_branch"]
+        )
+
     _register_once(hass, _INSTALL,         handle_install,         _SCHEMA_INSTALL)
     _register_once(hass, _UNINSTALL,       handle_uninstall,       _SCHEMA_UNINSTALL)
     _register_once(hass, _REFRESH,         handle_refresh,         _SCHEMA_EMPTY)
@@ -143,6 +156,7 @@ def async_register_services(hass: HomeAssistant) -> None:
     _register_once(hass, _REMOVE_REPO,     handle_remove_repo,     _SCHEMA_REMOVE_REPO)
     _register_once(hass, _TOGGLE_BRANCH,   handle_toggle_branch,   _SCHEMA_TOGGLE_BRANCH)
     _register_once(hass, _SET_UPDATE_MODE, handle_set_update_mode, _SCHEMA_SET_UPDATE_MODE)
+    _register_once(hass, _CHANGE_BRANCH,   handle_change_branch,   _SCHEMA_CHANGE_BRANCH)
     _register_once(hass, _GET_REPO_INFO, handle_get_repo_info, _SCHEMA_GET_REPO_INFO,
                    supports_response=SupportsResponse.ONLY)
     _register_once(hass, _GET_README,    handle_get_readme,    _SCHEMA_GET_README,
@@ -162,7 +176,8 @@ def _register_once(hass, service, handler, schema, supports_response=SupportsRes
 def async_unregister_services(hass: HomeAssistant) -> None:
     for svc in (
         _INSTALL, _UNINSTALL, _REFRESH, _ADD_REPO, _REMOVE_REPO,
-        _TOGGLE_BRANCH, _SET_UPDATE_MODE, _GET_REPO_INFO, _GET_README, _GET_RELEASES,
+        _TOGGLE_BRANCH, _SET_UPDATE_MODE, _CHANGE_BRANCH,
+        _GET_REPO_INFO, _GET_README, _GET_RELEASES,
     ):
         if hass.services.has_service(DOMAIN, svc):
             hass.services.async_remove(DOMAIN, svc)
@@ -732,6 +747,90 @@ async def _do_set_update_mode(
         await coordinator.async_refresh()
 
     _LOGGER.info("update_mode for %s@%s set to %s", component_id, branch, update_mode)
+
+
+async def _do_change_branch(
+    hass: HomeAssistant, component_id: str, branch: str, new_branch: str
+) -> None:
+    """
+    커밋 추적 중인 저장소의 추적 브랜치를 다른 브랜치로 전환합니다.
+
+    릴리즈 모드(update_mode="release")는 지원하지 않는다 — 릴리즈/태그
+    자산으로 설치되므로 "추적 브랜치"라는 개념 자체가 없다(add_repo의
+    repo_type=plugin 강제 release 처리와 동일한 이유).
+
+    전환 후에는 새 브랜치 기준으로 다시 설치해야 적용된다. 브랜치마다
+    파일 내용이 다를 수 있으므로 기존 설치 상태(installed_version/sha)는
+    그대로 유지하지 않고 초기화한다.
+    """
+    new_branch = new_branch.strip()
+    if not new_branch:
+        raise HomeAssistantError("새 브랜치명을 입력해주세요.")
+
+    entry = _get_entry(hass)
+    if entry is None:
+        raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
+
+    current_repos: list[dict] = normalize_repo_config(list(entry.data.get(CONF_REPOS, [])))
+    target = next(
+        (r for r in current_repos
+         if r["component_id"] == component_id and r.get("branch", "main") == branch),
+        None,
+    )
+    if target is None:
+        raise HomeAssistantError(f"'{component_id}@{branch}'는 등록된 저장소가 아닙니다.")
+
+    if target.get("update_mode") != "commit":
+        raise HomeAssistantError(
+            "브랜치 전환은 커밋 추적 모드로 등록된 저장소에서만 가능합니다."
+        )
+
+    if new_branch == branch:
+        raise HomeAssistantError("이미 추적 중인 브랜치입니다.")
+
+    if any(r["component_id"] == component_id and r.get("branch", "main") == new_branch
+           for r in current_repos):
+        raise HomeAssistantError(
+            f"'{component_id}'는 이미 '{new_branch}' 브랜치로 등록되어 있습니다."
+        )
+
+    new_target = {**target, "branch": new_branch}
+    new_repos = [new_target if r is target else r for r in current_repos]
+
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_REPOS: new_repos}
+    )
+
+    ed = _get_entry_data(hass)
+    old_entry_key = make_entry_key(component_id, branch)
+
+    if ed:
+        store = ed["store"]
+        await store.async_remove_branch(component_id, branch)
+
+        coordinator = ed["coordinator"]
+        coordinator.repos = new_repos
+        if coordinator.data:
+            coordinator.data.pop(old_entry_key, None)
+
+        old_entity = ed.get("update_entities", {}).get(old_entry_key)
+        if old_entity:
+            await old_entity.async_remove(force_remove=True)
+
+        if "async_add_entities" in ed:
+            from .update import PrivateHacsUpdateEntity
+            ed["async_add_entities"]([PrivateHacsUpdateEntity(coordinator, entry, new_target)])
+
+    ent_reg = er.async_get(hass)
+    uid = f"repo_{component_id}_{branch}"
+    entity_id = ent_reg.async_get_entity_id("update", DOMAIN, uid)
+    if entity_id:
+        ent_reg.async_remove(entity_id)
+
+    if ed:
+        await ed["coordinator"].async_refresh()
+
+    _LOGGER.info("Branch changed for %s: %s -> %s", component_id, branch, new_branch)
 
 
 async def _do_get_repo_info(hass: HomeAssistant, repo: str) -> ServiceResponse:
