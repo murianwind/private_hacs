@@ -106,6 +106,29 @@ toggle_branch:
       selector:
         boolean:
 
+change_branch:
+  name: "추적 브랜치 변경"
+  description: "커밋 추적 모드로 등록된 저장소의 추적 브랜치를 다른 브랜치로 전환합니다. 릴리즈 모드는 지원하지 않으며, 전환 후에는 새 브랜치로 다시 설치해야 적용됩니다."
+  fields:
+    component_id:
+      name: "컴포넌트 ID"
+      required: true
+      example: "my_integration"
+      selector:
+        text:
+    branch:
+      name: "현재 브랜치"
+      required: true
+      example: "main"
+      selector:
+        text:
+    new_branch:
+      name: "전환할 브랜치"
+      required: true
+      example: "dev"
+      selector:
+        text:
+
 get_repo_info:
   name: "저장소 정보 조회"
   description: "GitHub API로 저장소 정보를 조회합니다 (패널 내부용)."
