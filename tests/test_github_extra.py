@@ -663,3 +663,262 @@ class TestResolveBranchLatest:
         client = _make_client([(401, {})])
         with pytest.raises(GitHubAuthError):
             await client.resolve_branch_latest("Murianwind/my_lg", "my_lg", "main")
+
+
+# ══════════════════════════════════════════════════════════════════════
+# get_release_assets — 프론트엔드 카드(plugin)용 릴리즈 asset 조회
+# ══════════════════════════════════════════════════════════════════════
+
+class TestGetReleaseAssets:
+
+    @pytest.mark.asyncio
+    async def test_given_release_with_js_asset__when_called__then_returns_js_assets_only(self):
+        """
+        Given: 릴리즈에 .js 파일과 다른 파일(.txt)이 함께 첨부됨
+        When:  get_release_assets 호출
+        Then:  .js 파일만 {name, browser_download_url} 형태로 반환
+        """
+        release_response = {
+            "tag_name": "v2.2.4",
+            "assets": [
+                {
+                    "name": "apexcharts-card.js",
+                    "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
+                },
+                {
+                    "name": "checksum.txt",
+                    "browser_download_url": "https://github.com/x/releases/download/v2.2.4/checksum.txt",
+                },
+            ],
+        }
+        client = _make_client([(200, release_response)])
+        result = await client.get_release_assets("murianwind/apexcharts-card", "v2.2.4")
+
+        assert result == [
+            {
+                "name": "apexcharts-card.js",
+                "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_given_tag_containing_slash__when_called__then_tag_url_encoded(self):
+        """
+        Given: 릴리즈 태그 이름에 '/'가 포함됨 (예: "releases/2024-01-15")
+        When:  get_release_assets 호출
+        Then:  요청 URL에 태그가 그대로 여러 경로 세그먼트로 삽입되지 않고
+               하나의 경로 세그먼트로 인코딩되어 전달됨 (그렇지 않으면 GitHub가
+               {tag} 파라미터를 매칭하지 못해 릴리즈가 실제로 존재해도 404가
+               반환됨)
+        """
+        session = MagicMock()
+        requested_urls: list[str] = []
+
+        @asynccontextmanager
+        async def _get(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status = 200
+            resp.json = AsyncMock(return_value={"tag_name": "releases/2024-01-15", "assets": []})
+            yield resp
+
+        session.get = _get
+        client = GitHubClient(token="test_token", session=session)
+
+        await client.get_release_assets("murianwind/apexcharts-card", "releases/2024-01-15")
+
+        assert len(requested_urls) == 1
+        assert requested_urls[0] == (
+            "https://api.github.com/repos/murianwind/apexcharts-card/"
+            "releases/tags/releases%2F2024-01-15"
+        )
+
+    @pytest.mark.asyncio
+    async def test_given_release_without_assets__when_called__then_returns_empty_list(self):
+        """
+        Given: 릴리즈에 asset이 전혀 없음
+        When:  get_release_assets 호출
+        Then:  빈 목록 반환
+        """
+        client = _make_client([(200, {"tag_name": "v1.0.0", "assets": []})])
+        result = await client.get_release_assets("murianwind/apexcharts-card", "v1.0.0")
+        assert result == []
+
+    @pytest.mark.asyncio
+    async def test_given_tag_not_found__when_called__then_returns_empty_list(self):
+        """
+        Given: 해당 태그의 릴리즈가 없음 (404)
+        When:  get_release_assets 호출
+        Then:  빈 목록 반환 (예외 없이)
+        """
+        client = _make_client([(404, {})])
+        result = await client.get_release_assets("murianwind/apexcharts-card", "nonexistent")
+        assert result == []
+
+
+# ══════════════════════════════════════════════════════════════════════
+# download_and_install_plugin / uninstall_plugin — 프론트엔드 카드 설치
+# ══════════════════════════════════════════════════════════════════════
+
+class TestDownloadAndInstallPlugin:
+
+    @pytest.mark.asyncio
+    async def test_given_release_with_js_asset__when_installed__then_asset_downloaded_and_saved(self):
+        """
+        Given: 릴리즈에 apexcharts-card.js asset이 하나 존재
+        When:  download_and_install_plugin 호출
+        Then:  release API 조회 → asset 다운로드 → www/community/{id}/ 에 저장(executor)
+        """
+        release_response = {
+            "tag_name": "v2.2.4",
+            "assets": [
+                {
+                    "name": "apexcharts-card.js",
+                    "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
+                },
+            ],
+        }
+        js_content = b"console.log('apexcharts-card');"
+        client = _make_client([(200, release_response), (200, js_content)])
+
+        hass = MagicMock()
+        hass.config.path = MagicMock(return_value="/config/www/community/apexcharts-card")
+        hass.async_add_executor_job = AsyncMock()
+
+        await client.download_and_install_plugin(
+            hass, "murianwind/apexcharts-card", "apexcharts-card", "v2.2.4"
+        )
+
+        hass.config.path.assert_called_once_with("www", "community", "apexcharts-card")
+        hass.async_add_executor_job.assert_called_once()
+        files_arg = hass.async_add_executor_job.call_args[0][1]
+        assert files_arg == [("apexcharts-card.js", js_content)]
+
+    @pytest.mark.asyncio
+    async def test_given_release_with_js_asset__when_installed__then_returns_saved_filenames(self):
+        """
+        Given: 릴리즈에 apexcharts-card.js asset이 하나 존재
+        When:  download_and_install_plugin 호출
+        Then:  저장된 파일명 목록을 반환 (Lovelace 리소스 자동 등록에 사용됨)
+        """
+        release_response = {
+            "tag_name": "v2.2.4",
+            "assets": [
+                {
+                    "name": "apexcharts-card.js",
+                    "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
+                },
+            ],
+        }
+        client = _make_client([(200, release_response), (200, b"console.log(1);")])
+        hass = MagicMock()
+        hass.config.path = MagicMock(return_value="/config/www/community/apexcharts-card")
+        hass.async_add_executor_job = AsyncMock()
+
+        result = await client.download_and_install_plugin(
+            hass, "murianwind/apexcharts-card", "apexcharts-card", "v2.2.4"
+        )
+
+        assert result == ["apexcharts-card.js"]
+
+    @pytest.mark.asyncio
+    async def test_given_release_without_js_asset__when_installed__then_raises(self):
+        """
+        Given: 릴리즈는 있지만 .js asset이 없음
+        When:  download_and_install_plugin 호출
+        Then:  RuntimeError 발생 (소스 zip으로는 대체 설치 불가)
+        """
+        client = _make_client([(200, {"tag_name": "v1.0.0", "assets": []})])
+        hass = MagicMock()
+
+        with pytest.raises(RuntimeError, match="asset"):
+            await client.download_and_install_plugin(
+                hass, "murianwind/apexcharts-card", "apexcharts-card", "v1.0.0"
+            )
+
+    @pytest.mark.asyncio
+    async def test_given_asset_download_fails__when_installed__then_raises(self):
+        """
+        Given: asset 목록 조회는 성공하지만 실제 다운로드가 실패(404)
+        When:  download_and_install_plugin 호출
+        Then:  RuntimeError 발생
+        """
+        release_response = {
+            "tag_name": "v2.2.4",
+            "assets": [
+                {
+                    "name": "apexcharts-card.js",
+                    "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
+                },
+            ],
+        }
+        client = _make_client([(200, release_response), (404, b"")])
+        hass = MagicMock()
+
+        with pytest.raises(RuntimeError, match="다운로드 실패"):
+            await client.download_and_install_plugin(
+                hass, "murianwind/apexcharts-card", "apexcharts-card", "v2.2.4"
+            )
+
+
+class TestWritePluginFiles:
+
+    def test_given_files__when_written__then_saved_to_dest_dir(self):
+        """
+        Given: (파일명, 내용) 목록
+        When:  _write_plugin_files 호출
+        Then:  dest_dir가 생성되고 각 파일이 저장됨
+        """
+        with tempfile.TemporaryDirectory() as base:
+            dest_dir = os.path.join(base, "community", "apexcharts-card")
+            GitHubClient._write_plugin_files(
+                [("apexcharts-card.js", b"console.log(1);")], dest_dir
+            )
+            saved = os.path.join(dest_dir, "apexcharts-card.js")
+            assert os.path.isfile(saved)
+            with open(saved, "rb") as f:
+                assert f.read() == b"console.log(1);"
+
+    def test_given_stale_asset_from_previous_release__when_upgraded__then_removed(self):
+        """
+        Given: 이전 릴리즈가 남긴 파일(apexcharts-card-old.js)이 dest_dir에 이미 있음
+        When:  새 릴리즈 asset(apexcharts-card.js)만으로 _write_plugin_files 재호출
+        Then:  새 파일만 남고 이전 릴리즈의 파일은 제거됨 (업그레이드 시 asset 이름이
+               바뀌거나 사라져도 오래된 파일이 남아 중복 로드되지 않도록)
+        """
+        with tempfile.TemporaryDirectory() as base:
+            dest_dir = os.path.join(base, "community", "apexcharts-card")
+            os.makedirs(dest_dir)
+            stale_path = os.path.join(dest_dir, "apexcharts-card-old.js")
+            with open(stale_path, "wb") as f:
+                f.write(b"console.log('old');")
+
+            GitHubClient._write_plugin_files(
+                [("apexcharts-card.js", b"console.log('new');")], dest_dir
+            )
+
+            assert not os.path.exists(stale_path)
+            new_path = os.path.join(dest_dir, "apexcharts-card.js")
+            assert os.path.isfile(new_path)
+            with open(new_path, "rb") as f:
+                assert f.read() == b"console.log('new');"
+
+
+class TestUninstallPlugin:
+
+    @pytest.mark.asyncio
+    async def test_given_installed_plugin__when_uninstalled__then_remove_dir_called(self):
+        """
+        Given: 프론트엔드 카드가 설치되어 있음
+        When:  uninstall_plugin 호출
+        Then:  www/community/{component_id} 경로로 _remove_dir이 executor 호출됨
+        """
+        client = GitHubClient(token="test", session=MagicMock())
+        hass = MagicMock()
+        hass.config.path = MagicMock(return_value="/config/www/community/apexcharts-card")
+        hass.async_add_executor_job = AsyncMock()
+
+        await client.uninstall_plugin(hass, "apexcharts-card")
+
+        hass.config.path.assert_called_once_with("www", "community", "apexcharts-card")
+        hass.async_add_executor_job.assert_called_once()

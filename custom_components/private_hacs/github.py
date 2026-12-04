@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import zipfile
+from urllib.parse import quote
 
 import aiohttp
 
@@ -467,6 +468,90 @@ class GitHubClient:
         if os.path.isdir(path):
             shutil.rmtree(path)
             _LOGGER.info("Uninstalled component at %s", path)
+
+    # ------------------------------------------------------------------
+    # Install / uninstall — 프론트엔드 카드(plugin)
+    #
+    # 통합구성요소와 달리, 프론트엔드 카드는 빌드된 .js 파일이 GitHub
+    # Release 자산(asset)으로만 제공되고 소스 브랜치 zip에는 들어있지
+    # 않은 경우가 많다(예: semantic-release + dist/*.js). 그래서 소스
+    # zip을 내려받는 download_and_install과는 완전히 다른 경로를 쓴다:
+    # 릴리즈 asset을 직접 다운로드해서 config/www/community/{component_id}/
+    # 에 저장한다 (HA가 config/www/ 를 자동으로 /local/ 에 매핑하므로
+    # 별도 static path 등록 없이 바로 서빙된다).
+    # ------------------------------------------------------------------
+
+    async def get_release_assets(self, repo: str, tag: str) -> list[dict]:
+        """
+        주어진 릴리즈 태그에 첨부된 .js asset 목록을 반환합니다.
+        각 항목은 {"name": 파일명, "browser_download_url": 다운로드 URL}.
+        """
+        # 태그 이름에 '/'가 포함될 수 있으므로(예: "releases/2024-01-15") 하나의
+        # 경로 세그먼트로 인코딩한다. 그대로 삽입하면 GitHub가 {tag} 파라미터를
+        # 매칭하지 못해 릴리즈가 실제로 존재해도 404가 반환된다.
+        url = f"{_GITHUB_API}/repos/{repo}/releases/tags/{quote(tag, safe='')}"
+        async with self._session.get(url, headers=self._headers()) as resp:
+            if resp.status != 200:
+                return []
+            data = await resp.json()
+            return [
+                {"name": a["name"], "browser_download_url": a["browser_download_url"]}
+                for a in data.get("assets", [])
+                if isinstance(a, dict) and a.get("name", "").endswith(".js")
+            ]
+
+    async def download_and_install_plugin(
+        self, hass: HomeAssistant, repo: str, component_id: str, ref: str
+    ) -> list[str]:
+        """
+        프론트엔드 카드(Lovelace 플러그인) 설치.
+
+        ref(릴리즈 태그)에 첨부된 .js asset들을 다운로드해서
+        config/www/community/{component_id}/ 에 저장합니다.
+
+        반환값: 저장된 파일명 목록 (Lovelace 리소스 자동 등록에 사용).
+        """
+        assets = await self.get_release_assets(repo, ref)
+        if not assets:
+            raise RuntimeError(
+                f"{repo}@{ref} 릴리즈에서 설치 가능한 .js 파일(asset)을 찾을 수 없습니다. "
+                "이 저장소가 빌드된 파일을 릴리즈 asset으로 첨부하는지 확인하세요."
+            )
+
+        downloaded: list[tuple[str, bytes]] = []
+        for asset in assets:
+            async with self._session.get(
+                asset["browser_download_url"], headers=self._headers(), allow_redirects=True
+            ) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(
+                        f"asset 다운로드 실패: {asset['name']} (HTTP {resp.status})"
+                    )
+                downloaded.append((asset["name"], await resp.read()))
+
+        dest_dir = hass.config.path("www", "community", component_id)
+        await hass.async_add_executor_job(self._write_plugin_files, downloaded, dest_dir)
+        return [name for name, _content in downloaded]
+
+    @staticmethod
+    def _write_plugin_files(files: list[tuple[str, bytes]], dest_dir: str) -> None:
+        """다운로드한 js 파일들로 dest_dir 내용을 교체합니다 (blocking).
+
+        업그레이드 시 새 릴리즈의 asset 이름이 바뀌거나 일부가 사라지면
+        이전 릴리즈가 남긴 파일이 dest_dir에 그대로 남아 새 파일과 함께
+        로드될 수 있으므로, 기존 디렉토리를 비우고 이번 릴리즈의 파일만 남긴다.
+        """
+        if os.path.isdir(dest_dir):
+            shutil.rmtree(dest_dir)
+        os.makedirs(dest_dir, exist_ok=True)
+        for name, content in files:
+            with open(os.path.join(dest_dir, name), "wb") as f:
+                f.write(content)
+
+    async def uninstall_plugin(self, hass: HomeAssistant, component_id: str) -> None:
+        """www/community/<component_id>/ 삭제 (blocking-safe)."""
+        dest_dir = hass.config.path("www", "community", component_id)
+        await hass.async_add_executor_job(self._remove_dir, dest_dir)
 
     # ------------------------------------------------------------------
     # Token validation

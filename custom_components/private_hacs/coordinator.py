@@ -10,7 +10,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .const import CONF_REPOS, DEFAULT_SCAN_INTERVAL_HOURS, DOMAIN
+from .const import (
+    CONF_REPOS,
+    DEFAULT_SCAN_INTERVAL_HOURS,
+    DOMAIN,
+    REPO_TYPE_INTEGRATION,
+    REPO_TYPE_PLUGIN,
+)
 from .github import GitHubClient
 from .store import RepositoryStore
 
@@ -63,22 +69,35 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             component_id: str = item["component_id"]
             branch: str = item.get("branch", "main")
             active: bool = item.get("active", True)
+            repo_type: str = item.get("repo_type", REPO_TYPE_INTEGRATION)
             update_mode: str = item.get("update_mode", UPDATE_MODE_RELEASE)
+            # 프론트엔드 카드(plugin)는 소스 브랜치에 빌드물이 없는 경우가
+            # 많아 커밋 추적을 지원하지 않는다. 설정값이 잘못 저장되어
+            # 있더라도(예: 과거 데이터, 수동 편집) 항상 release 모드로
+            # 동작하도록 방어적으로 강제한다.
+            if repo_type == REPO_TYPE_PLUGIN:
+                update_mode = UPDATE_MODE_RELEASE
             entry_key = make_entry_key(component_id, branch)
 
             # 설치 여부: 캐시 활용
             if component_id not in installed_cache:
-                installed_cache[component_id] = await self._check_installed(component_id)
+                installed_cache[component_id] = await self._check_installed(
+                    component_id, repo_type
+                )
             is_installed = installed_cache[component_id]
 
-            # has_icon: component_id별 1회만 확인 (executor)
+            # has_icon: 통합구성요소의 brand/icon.png 관례. 프론트엔드
+            # 카드(plugin)에는 해당 개념이 없으므로 디스크 조회를 생략한다.
             if component_id not in has_icon_cache:
-                icon_path = self.hass.config.path(
-                    "custom_components", component_id, "brand", "icon.png"
-                )
-                has_icon_cache[component_id] = await self.hass.async_add_executor_job(
-                    os.path.isfile, icon_path
-                )
+                if repo_type == REPO_TYPE_PLUGIN:
+                    has_icon_cache[component_id] = False
+                else:
+                    icon_path = self.hass.config.path(
+                        "custom_components", component_id, "brand", "icon.png"
+                    )
+                    has_icon_cache[component_id] = await self.hass.async_add_executor_job(
+                        os.path.isfile, icon_path
+                    )
 
             # latest 조회
             # - update_mode=release: release → tag → branch 순 (기존 동작)
@@ -144,7 +163,7 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
                     )
 
             installed_version, version_source = await self._resolve_installed_version(
-                component_id, branch, active
+                component_id, branch, active, repo_type
             )
             store_entry = self.store.get_branch(component_id, branch)
             installed_commit_sha = store_entry.get("installed_commit_sha")
@@ -168,8 +187,14 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             # 파일이 정말로 HEAD와 동일하면 — 그때만 SHA를 안전하게 확정한다.
             # 검증에 실패하거나 다르면 "알 수 없음" 상태를 유지하고
             # has_update=True로 표시해 사용자가 재설치하도록 유도한다.
+            # verify_installed_sha는 custom_components/{component_id}/ 트리를
+            # 전제로 하므로 통합구성요소(integration) 전용이다. 프론트엔드
+            # 카드(plugin)는 애초에 커밋 추적을 쓰지 않으므로(latest.type이
+            # branch가 될 일이 없도록 위에서 release 모드로 강제됨) 이 블록
+            # 전체를 건너뛴다.
             sha_unknown_but_installed = (
-                is_installed
+                repo_type == REPO_TYPE_INTEGRATION
+                and is_installed
                 and installed_version
                 and not installed_commit_sha
                 and latest
@@ -221,7 +246,8 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             #   - has_update를 False로 전환 (실제로는 이미 최신 상태이므로)
             # 검증 실패 시에는 has_update=True를 유지(정말로 업데이트가 필요한 상황).
             if (
-                has_update
+                repo_type == REPO_TYPE_INTEGRATION
+                and has_update
                 and not sha_unknown_but_installed
                 and installed_commit_sha          # 기존 SHA가 있고
                 and latest
@@ -262,8 +288,13 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
 
             # latest가 branch 타입인데 update_mode가 release인 경우
             # → 릴리즈/태그가 없는 저장소 확인 — config entry에 commit으로 영구 저장
+            # 프론트엔드 카드(plugin)는 커밋 추적을 지원하지 않으므로 이
+            # 자동 전환 대상에서 제외한다 — 릴리즈가 없으면 그냥 설치 불가
+            # 상태(latest.type == "branch")로 남겨두고 사용자가 릴리즈를
+            # 만들 때까지 기다린다.
             if (
-                latest
+                repo_type == REPO_TYPE_INTEGRATION
+                and latest
                 and latest.get("type") == "branch"
                 and update_mode == UPDATE_MODE_RELEASE
             ):
@@ -298,6 +329,7 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
                 "component_id": component_id,
                 "branch": branch,
                 "active": active,
+                "repo_type": repo_type,
                 "update_mode": update_mode,
                 "latest": latest,
                 "installed_version": installed_version,
@@ -350,7 +382,11 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
     # ------------------------------------------------------------------
 
     async def _resolve_installed_version(
-        self, component_id: str, branch: str, active: bool = True
+        self,
+        component_id: str,
+        branch: str,
+        active: bool = True,
+        repo_type: str = REPO_TYPE_INTEGRATION,
     ) -> tuple[str | None, str]:
         stored = self.store.installed_version(component_id, branch)
         if stored:
@@ -359,6 +395,11 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
         # 비활성 브랜치는 manifest.json 자동 감지 차단
         # 디스크의 파일이 다른 브랜치 것일 수 있으므로 store 기록만 신뢰
         if not active:
+            return None, "none"
+
+        # 프론트엔드 카드(plugin)는 manifest.json이 없다 — 설치 시 store에
+        # 직접 기록한 릴리즈 태그만 신뢰한다(디스크 자동 감지 대상 아님).
+        if repo_type == REPO_TYPE_PLUGIN:
             return None, "none"
 
         manifest_version = await self.hass.async_add_executor_job(
@@ -384,6 +425,11 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Could not read manifest.json for %s: %s", component_id, err)
             return None
 
-    async def _check_installed(self, component_id: str) -> bool:
-        path = self.hass.config.path("custom_components", component_id)
+    async def _check_installed(
+        self, component_id: str, repo_type: str = REPO_TYPE_INTEGRATION
+    ) -> bool:
+        if repo_type == REPO_TYPE_PLUGIN:
+            path = self.hass.config.path("www", "community", component_id)
+        else:
+            path = self.hass.config.path("custom_components", component_id)
         return await self.hass.async_add_executor_job(os.path.isdir, path)

@@ -115,6 +115,7 @@ def make_repo_item(
     active: bool = True,
     update_mode: str = "release",
     name: str = "Private HACS",
+    repo_type: str = "integration",
 ):
     return {
         "repo": repo,
@@ -123,6 +124,7 @@ def make_repo_item(
         "active": active,
         "update_mode": update_mode,
         "name": name,
+        "repo_type": repo_type,
     }
 
 

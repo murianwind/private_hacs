@@ -320,6 +320,21 @@ class TestExtraStateAttributes:
         assert attrs["update_mode"] == "release"
         assert attrs["latest_type"] == "release"
         assert attrs["has_icon"] is False
+        assert attrs["repo_type"] == "integration"
+
+    def test_given_plugin_repo__when_read__then_repo_type_exposed(self, hass):
+        """
+        Given: 프론트엔드 카드(plugin) 저장소
+        When:  extra_state_attributes 읽기
+        Then:  repo_type="plugin"이 노출됨 (패널 UI가 커밋 추적 토글을 숨기는 데 사용)
+        """
+        repo_cfg = make_repo_item(repo_type="plugin")
+        entry_key = make_entry_key("private_hacs", "main")
+        data = _repo_data_release()
+        data["repo_type"] = "plugin"
+        entity = _make_entity(hass, repo_cfg, {entry_key: data})
+
+        assert entity.extra_state_attributes["repo_type"] == "plugin"
 
     def test_given_commit_branch__when_read__then_sha_included(self, hass):
         """

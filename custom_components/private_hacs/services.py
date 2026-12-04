@@ -11,7 +11,13 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_REPOS, DOMAIN
+from .const import (
+    CONF_REPOS,
+    DOMAIN,
+    REPO_TYPE_INTEGRATION,
+    REPO_TYPE_PLUGIN,
+    REPO_TYPES,
+)
 from .coordinator import make_entry_key
 from .helpers import normalize_repo_config
 
@@ -48,6 +54,7 @@ _SCHEMA_ADD_REPO = vol.Schema(
         vol.Required("component_id"): cv.string,
         vol.Optional("branch", default="main"): cv.string,
         vol.Optional("update_mode", default="release"): vol.In(["release", "commit"]),
+        vol.Optional("repo_type", default=REPO_TYPE_INTEGRATION): vol.In(REPO_TYPES),
     }
 )
 _SCHEMA_REMOVE_REPO = vol.Schema(
@@ -104,6 +111,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             component_id=call.data["component_id"],
             branch=call.data.get("branch", "main"),
             update_mode=call.data.get("update_mode", "release"),
+            repo_type=call.data.get("repo_type", REPO_TYPE_INTEGRATION),
         )
 
     async def handle_remove_repo(call: ServiceCall) -> None:
@@ -184,6 +192,131 @@ def _require_entry_data(hass: HomeAssistant) -> dict:
 
 
 # ------------------------------------------------------------------
+# Lovelace 리소스 자동 등록 — 프론트엔드 카드(plugin) 설치 전용
+# ------------------------------------------------------------------
+
+async def _get_lovelace_resources(hass: HomeAssistant):
+    """
+    Lovelace 리소스 스토리지 컬렉션을 반환합니다.
+
+    스토리지 모드가 아니라 컬렉션 자체가 없으면 None을 반환합니다(YAML
+    모드 등). 컬렉션은 있지만 아직 로드되지 않았다면(예: 프런트엔드가
+    완전히 초기화되기 전, 즉 사용자가 대시보드를 한 번도 열지 않은
+    상태에서 설치를 시도한 경우) 직접 로드를 시도합니다 — 단순히
+    loaded=False라고 포기하면 이런 경우 리소스가 영영 자동 등록되지
+    않기 때문입니다. 로드 자체가 실패해도 best-effort로 None을
+    반환해 설치/삭제를 막지 않습니다.
+    """
+    lovelace_data = hass.data.get("lovelace")
+    resources = (
+        lovelace_data.get("resources")
+        if isinstance(lovelace_data, dict)
+        else getattr(lovelace_data, "resources", None)
+    )
+    if resources is None:
+        return None
+    if not getattr(resources, "loaded", False):
+        try:
+            await resources.async_load()
+        except Exception as err:
+            _LOGGER.debug("Lovelace 리소스 컬렉션 로드 실패: %s", err)
+            return None
+    if not getattr(resources, "loaded", False):
+        return None
+    return resources
+
+
+async def _prune_lovelace_resources(
+    resources, component_id: str, keep_filenames: set[str] | None
+) -> None:
+    """
+    component_id가 등록한 Lovelace 리소스(/local/community/{component_id}/*) 중
+    keep_filenames에 없는 것을 제거합니다. keep_filenames가 None이면 전부 제거합니다.
+
+    업그레이드로 asset 파일명이 바뀌거나 사라진 경우, 또는 플러그인을 완전히
+    삭제한 경우 더 이상 디스크에 없는 파일을 계속 요청하는 리소스가 남지
+    않도록 합니다.
+    """
+    prefix = f"/local/community/{component_id}/"
+    for item in list(resources.async_items()):
+        base_url = item.get("url", "").split("?")[0]
+        if not base_url.startswith(prefix):
+            continue
+        filename = base_url[len(prefix):]
+        if keep_filenames is not None and filename in keep_filenames:
+            continue
+        try:
+            await resources.async_delete_item(item["id"])
+        except Exception as err:
+            _LOGGER.warning(
+                "'%s' 오래된 Lovelace 리소스 제거 실패: %s (%s) — "
+                "설정 > 대시보드 > 리소스에서 직접 제거하세요.",
+                component_id, err, base_url,
+            )
+
+
+async def _ensure_lovelace_resources(
+    hass: HomeAssistant, component_id: str, filenames: list[str], version: str
+) -> None:
+    """
+    설치된 프론트엔드 카드(.js)를 Lovelace 리소스에 자동으로 등록/갱신합니다.
+
+    Lovelace가 스토리지 모드일 때만 가능합니다(resources 컬렉션이 로드돼
+    있어야 함). YAML 모드 등으로 불가능하면 설치 자체는 그대로 성공시키고
+    수동 등록 방법을 로그로 안내합니다(best-effort — 설치를 막지 않음).
+
+    같은 파일 경로(쿼리스트링 제외)로 이미 등록된 리소스가 있으면 새로
+    추가하지 않고 url만 갱신해서(버전 쿼리스트링 교체) 브라우저 캐시를
+    무효화하고, 재설치할 때마다 리소스가 중복 등록되는 것을 막습니다.
+    이번 설치에 포함되지 않은(이전 릴리즈에서 남은) 파일명의 리소스는
+    제거합니다.
+    """
+    resources = await _get_lovelace_resources(hass)
+    if resources is None:
+        _LOGGER.info(
+            "'%s' Lovelace 리소스 자동 등록 불가(스토리지 모드가 아님). "
+            "설정 > 대시보드 > 리소스에서 /local/community/%s/{파일명}을 수동으로 추가하세요.",
+            component_id, component_id,
+        )
+        return
+
+    for filename in filenames:
+        base_url = f"/local/community/{component_id}/{filename}"
+        url = f"{base_url}?v={version}"
+        try:
+            existing = next(
+                (item for item in resources.async_items()
+                 if item.get("url", "").split("?")[0] == base_url),
+                None,
+            )
+            if existing:
+                await resources.async_update_item(existing["id"], {"url": url})
+            else:
+                await resources.async_create_item({"res_type": "module", "url": url})
+        except Exception as err:
+            _LOGGER.warning(
+                "'%s' Lovelace 리소스 자동 등록 실패: %s — "
+                "설정 > 대시보드 > 리소스에서 %s을 수동으로 추가하세요.",
+                component_id, err, base_url,
+            )
+
+    await _prune_lovelace_resources(resources, component_id, keep_filenames=set(filenames))
+
+
+async def _remove_lovelace_resources(hass: HomeAssistant, component_id: str) -> None:
+    """플러그인 삭제 시 등록돼 있던 Lovelace 리소스를 전부 제거합니다(best-effort)."""
+    resources = await _get_lovelace_resources(hass)
+    if resources is None:
+        _LOGGER.info(
+            "'%s' Lovelace 리소스 자동 제거 불가(스토리지 모드가 아님). "
+            "설정 > 대시보드 > 리소스에서 /local/community/%s/ 관련 항목을 수동으로 제거하세요.",
+            component_id, component_id,
+        )
+        return
+    await _prune_lovelace_resources(resources, component_id, keep_filenames=None)
+
+
+# ------------------------------------------------------------------
 # Service implementations
 # ------------------------------------------------------------------
 
@@ -204,18 +337,40 @@ async def _do_install(
     if latest is None:
         raise HomeAssistantError(f"'{entry_key}' 버전 정보가 없습니다. 새로고침 후 다시 시도하세요.")
 
+    repo_type: str = repo_data.get("repo_type", REPO_TYPE_INTEGRATION)
+    if repo_type == REPO_TYPE_PLUGIN and latest.get("type") != "release":
+        # 프론트엔드 카드는 GitHub Release에 첨부된 asset으로만 배포된다.
+        # latest.type="tag"는 (resolve_latest 기준) 브랜치를 타겟으로 하는
+        # Release 없이 순수 git 태그만 있는 경우로, 해당 태그에는 대응하는
+        # Release 자체가 없어 asset 조회(releases/tags/{tag})가 항상 404로
+        # 실패한다. 다운로드를 시도해서 실패하게 두지 않고 미리 거부한다.
+        raise HomeAssistantError(
+            "이 저장소에는 설치 가능한 릴리즈가 없습니다. 프론트엔드 카드는 "
+            "빌드된 파일이 GitHub Release의 asset으로 첨부된 경우에만 설치할 "
+            "수 있습니다(git 태그만으로는 설치할 수 없습니다)."
+        )
+
     repo: str = repo_data["repo"]
     download_ref = ref if ref else latest["download_ref"]
     install_version = ref if ref else latest["version"]
 
     _LOGGER.debug("Installing %s from %s @ %s", entry_key, repo, download_ref)
 
+    saved_files: list[str] = []
     try:
-        await github.download_and_install(hass, repo, component_id, download_ref)
+        if repo_type == REPO_TYPE_PLUGIN:
+            saved_files = await github.download_and_install_plugin(
+                hass, repo, component_id, download_ref
+            )
+        else:
+            await github.download_and_install(hass, repo, component_id, download_ref)
     except Exception as exc:
         raise HomeAssistantError(f"설치 실패: {exc}") from exc
 
-    if component_id == DOMAIN:
+    if repo_type == REPO_TYPE_PLUGIN:
+        await _ensure_lovelace_resources(hass, component_id, saved_files, install_version)
+
+    if repo_type == REPO_TYPE_INTEGRATION and component_id == DOMAIN:
         # Private HACS가 자기 자신을 재설치하면 download_and_install이
         # custom_components/private_hacs/ 전체를 git 저장소 내용으로
         # 덮어쓴다. frontend/js/panel.js, marked.min.js는 git 저장소에
@@ -276,16 +431,28 @@ async def _do_uninstall(hass: HomeAssistant, component_id: str) -> None:
     github = ed["github"]
     store = ed["store"]
 
-    # component_id에 해당하는 entry_key가 하나라도 있는지 확인
-    if coordinator.data is None or not any(
-        d.get("component_id") == component_id for d in coordinator.data.values()
-    ):
+    # component_id에 해당하는 entry를 찾아 repo_type을 확인
+    matching_entry = next(
+        (d for d in (coordinator.data or {}).values() if d.get("component_id") == component_id),
+        None,
+    )
+    if matching_entry is None:
         raise HomeAssistantError(f"'{component_id}'를 찾을 수 없습니다.")
 
+    repo_type = matching_entry.get("repo_type", REPO_TYPE_INTEGRATION)
+
     try:
-        await github.uninstall(hass, component_id)
+        if repo_type == REPO_TYPE_PLUGIN:
+            await github.uninstall_plugin(hass, component_id)
+        else:
+            await github.uninstall(hass, component_id)
     except Exception as exc:
         raise HomeAssistantError(f"삭제 실패: {exc}") from exc
+
+    if repo_type == REPO_TYPE_PLUGIN:
+        # 설치 시 등록한 Lovelace 리소스가 남아 삭제된 스크립트를 계속
+        # 요청하지 않도록 함께 제거한다(best-effort).
+        await _remove_lovelace_resources(hass, component_id)
 
     # 파일을 삭제했으므로 모든 브랜치의 설치 기록 초기화
     await store.async_remove(component_id)
@@ -301,7 +468,18 @@ async def _do_refresh(hass: HomeAssistant) -> None:
 async def _do_add_repo(
     hass: HomeAssistant, repo: str, name: str, component_id: str, branch: str,
     update_mode: str = "release",
+    repo_type: str = REPO_TYPE_INTEGRATION,
 ) -> None:
+    # 프론트엔드 카드(plugin)는 소스 브랜치에 빌드물이 없는 경우가 많아
+    # 커밋 추적을 지원하지 않는다. 호출 측(UI, 서비스 호출 등)이 실수로
+    # commit을 넘기더라도 항상 release로 강제한다.
+    if repo_type == REPO_TYPE_PLUGIN and update_mode != "release":
+        _LOGGER.info(
+            "add_repo: repo_type=plugin은 커밋 추적을 지원하지 않아 "
+            "update_mode를 release로 강제합니다 (%s)", component_id,
+        )
+        update_mode = "release"
+
     entry = _get_entry(hass)
     if entry is None:
         raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
@@ -334,6 +512,18 @@ async def _do_add_repo(
     existing_same = [r for r in current_repos if r["component_id"] == component_id]
     new_active = len(existing_same) == 0
 
+    # 같은 component_id에 서로 다른 repo_type을 섞어 등록하면, 설치 경로/
+    # 설치 여부 조회(coordinator)와 삭제(_do_uninstall)가 component_id만으로
+    # 첫 번째 일치 항목을 기준 삼기 때문에 실제 설치된 유형과 다르게 판단될
+    # 수 있다. 이를 막기 위해 기존 항목과 다른 repo_type은 거부한다.
+    if existing_same:
+        existing_repo_type = existing_same[0].get("repo_type", REPO_TYPE_INTEGRATION)
+        if existing_repo_type != repo_type:
+            raise HomeAssistantError(
+                f"'{component_id}'는 이미 '{existing_repo_type}' 유형으로 등록되어 "
+                "있습니다. 같은 component_id에 다른 저장소 유형을 섞어 등록할 수 없습니다."
+            )
+
     _LOGGER.info(
         "add_repo: %s@%s, existing_same=%d, new_active=%s",
         component_id, branch, len(existing_same), new_active,
@@ -344,6 +534,7 @@ async def _do_add_repo(
         "component_id": component_id, "branch": branch,
         "active": new_active,
         "update_mode": update_mode,
+        "repo_type": repo_type,
     }
     current_repos.append(new_repo_cfg)
 
@@ -499,16 +690,27 @@ async def _do_set_update_mode(
 
     current_repos: list[dict] = normalize_repo_config(list(entry.data.get(CONF_REPOS, [])))
     found = False
-    new_repos = []
+    target_repo_type = REPO_TYPE_INTEGRATION
     for r in current_repos:
         if r["component_id"] == component_id and r.get("branch", "main") == branch:
-            new_repos.append({**r, "update_mode": update_mode})
             found = True
-        else:
-            new_repos.append(r)
+            target_repo_type = r.get("repo_type", REPO_TYPE_INTEGRATION)
+            break
 
     if not found:
         raise HomeAssistantError(f"'{component_id}@{branch}'를 찾을 수 없습니다.")
+
+    if target_repo_type == REPO_TYPE_PLUGIN and update_mode == "commit":
+        raise HomeAssistantError(
+            "프론트엔드 카드는 소스 브랜치에 빌드물이 없어 커밋 추적을 지원하지 않습니다."
+        )
+
+    new_repos = [
+        {**r, "update_mode": update_mode}
+        if r["component_id"] == component_id and r.get("branch", "main") == branch
+        else r
+        for r in current_repos
+    ]
 
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, CONF_REPOS: new_repos}

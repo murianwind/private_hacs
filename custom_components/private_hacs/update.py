@@ -224,6 +224,9 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
             # UI가 "버전/SHA" 형태로 함께 보여줄 수 있게 한다.
             "installed_manifest_version": self._repo_data.get("installed_version"),
             "has_icon": self._repo_data.get("has_icon", False),
+            # 패널 UI가 커밋 추적 토글을 보여줄지 판단하는 데 사용.
+            # 프론트엔드 카드(plugin)는 커밋 추적을 지원하지 않는다.
+            "repo_type": self._repo_data.get("repo_type", "integration"),
             # commit 모드는 릴리즈를 조회하지 않으므로 latest_type만으로는
             # "릴리즈가 진짜 없는지" 판단할 수 없다. coordinator가 캐시해둔
             # 값을 그대로 노출해 패널 UI가 모드 전환 가능 여부를 정확히

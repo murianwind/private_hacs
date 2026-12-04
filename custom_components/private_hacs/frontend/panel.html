@@ -534,6 +534,16 @@
       <label>브랜치 선택</label>
       <div class="branch-select-list" id="branchSelectList"></div>
     </div>
+    <div class="modal-field" id="repoTypeField" style="display:none">
+      <label>유형</label>
+      <div style="display:flex;gap:8px;margin-top:4px;">
+        <button class="btn btn-sm" id="repoTypeBtnIntegration" onclick="selectRepoType('integration')"
+          style="flex:1">🧩 통합구성요소</button>
+        <button class="btn btn-sm" id="repoTypeBtnPlugin" onclick="selectRepoType('plugin')"
+          style="flex:1">🎨 프론트엔드 카드</button>
+      </div>
+      <div class="hint" id="repoTypeHint">일반 파이썬 통합구성요소(custom_components)입니다.</div>
+    </div>
     <div class="modal-field" id="updateModeField" style="display:none">
       <label>업데이트 방식</label>
       <div style="display:flex;gap:8px;margin-top:4px;">
@@ -706,6 +716,7 @@ async function fetchRepos() {
         has_update: hasUpdate, is_installed: !!installed,
         active,
         update_mode: a.update_mode || 'release',
+        repo_type: a.repo_type || 'integration',
         version_source: a.version_source || (installed ? 'store' : 'none'),
         latest_type: a.latest_type || null,
         has_release_or_tag: a.has_release_or_tag === true,
@@ -864,7 +875,11 @@ function branchRowHTML(r) {
   const noReleaseAvailable = !r.has_release_or_tag;
 
   let updateModeBadge;
-  if (busy) {
+  if (r.repo_type === 'plugin') {
+    // 프론트엔드 카드는 커밋 추적을 지원하지 않으므로 전환 불가 안내만 표시
+    updateModeBadge = '<span class="badge" style="background:rgba(3,169,244,.1);color:#0277bd;cursor:default" '
+      + 'title="프론트엔드 카드는 릴리즈 asset으로만 설치할 수 있어 커밋 추적을 지원하지 않습니다.">릴리즈</span>';
+  } else if (busy) {
     updateModeBadge = '<span class="badge" style="background:var(--surface3);color:var(--text-secondary)">'
       + (r.update_mode === 'commit' ? '커밋 추적' : '릴리즈') + '</span>';
   } else if (r.update_mode === 'commit' && noReleaseAvailable) {
@@ -1223,6 +1238,8 @@ function openAddModal() {
   $el('repoPreview').classList.remove('visible');
   $el('branchField').style.display = 'none';
   $el('branchSelectList').innerHTML = '';
+  $el('repoTypeField').style.display = 'none';
+  $el('updateModeField').style.display = 'none';
   $el('addSubmitBtn').disabled = true;
   $el('addModal').classList.add('open');
   setTimeout(() => { const el = $el('addRepo'); if (el) el.focus(); }, 50);
@@ -1233,6 +1250,8 @@ function handleRepoInput(e) {
   $el('repoPreview').classList.remove('visible');
   $el('branchField').style.display = 'none';
   $el('branchSelectList').innerHTML = '';
+  $el('repoTypeField').style.display = 'none';
+  $el('updateModeField').style.display = 'none';
   $el('addSubmitBtn').disabled = true;
   _pendingRepoInfo = null;
   clearTimeout(_repoLookupTimer);
@@ -1270,6 +1289,7 @@ async function lookupRepo(repo) {
       repo, name: info.name || repo.split('/')[1],
       component_id: componentId, branch: null,
       defaultBranch, hasReleases, showModeSelectForBranch, update_mode: null,
+      repo_type: 'integration',
     };
 
     $el('previewName').textContent = info.full_name || repo;
@@ -1280,6 +1300,10 @@ async function lookupRepo(repo) {
 
     $el('branchField').style.display = 'block';
     renderBranchSelectList(allBranches, registeredBranches, defaultBranch);
+
+    // 유형 선택 필드 — 기본값 통합구성요소로 초기화하고 표시
+    $el('repoTypeField').style.display = 'block';
+    selectRepoType('integration');
   } catch (err) {
     $el('previewName').textContent = '조회 실패: ' + err.message;
     $el('branchField').style.display = 'none';
@@ -1312,7 +1336,10 @@ function selectBranchItem(el) {
   el.classList.add('selected');
   if (_pendingRepoInfo && branch) {
     _pendingRepoInfo.branch = branch;
-    const needsModeSelect = _pendingRepoInfo.hasReleases && branch !== _pendingRepoInfo.defaultBranch;
+    // 프론트엔드 카드(plugin)는 커밋 추적을 지원하지 않으므로 업데이트
+    // 방식 선택 자체를 건너뛰고 항상 release로 고정한다.
+    const isPlugin = _pendingRepoInfo.repo_type === 'plugin';
+    const needsModeSelect = !isPlugin && _pendingRepoInfo.hasReleases && branch !== _pendingRepoInfo.defaultBranch;
     if (needsModeSelect) {
       $el('updateModeField').style.display = 'block';
       const btnR = $el('modeBtnRelease'), btnC = $el('modeBtnCommit');
@@ -1323,10 +1350,33 @@ function selectBranchItem(el) {
       $el('addSubmitBtn').disabled = true;
     } else {
       $el('updateModeField').style.display = 'none';
-      _pendingRepoInfo.update_mode = _pendingRepoInfo.hasReleases ? 'release' : 'commit';
+      _pendingRepoInfo.update_mode = isPlugin ? 'release' : (_pendingRepoInfo.hasReleases ? 'release' : 'commit');
       $el('addSubmitBtn').disabled = false;
     }
   }
+}
+
+function selectRepoType(type) {
+  if (!_pendingRepoInfo) return;
+  _pendingRepoInfo.repo_type = type;
+  const btnI = $el('repoTypeBtnIntegration'), btnP = $el('repoTypeBtnPlugin');
+  const hint = $el('repoTypeHint');
+  if (type === 'plugin') {
+    btnI.style.cssText = 'flex:1;opacity:.4;background:transparent;color:var(--text-secondary);border:1px solid var(--border)';
+    btnP.style.cssText = 'flex:1;opacity:1;background:#0277bd;color:#fff;border-color:#0277bd';
+    hint.textContent = 'Lovelace 프론트엔드 카드(.js)입니다. 빌드된 파일이 릴리즈 asset으로 '
+      + '첨부된 경우에만 설치할 수 있어 커밋 추적은 지원하지 않습니다.';
+    // 커밋 추적 선택지를 아예 숨기고 release로 고정
+    $el('updateModeField').style.display = 'none';
+    _pendingRepoInfo.update_mode = 'release';
+  } else {
+    btnI.style.cssText = 'flex:1;opacity:1;background:#0277bd;color:#fff;border-color:#0277bd';
+    btnP.style.cssText = 'flex:1;opacity:.4;background:transparent;color:var(--text-secondary);border:1px solid var(--border)';
+    hint.textContent = '일반 파이썬 통합구성요소(custom_components)입니다.';
+  }
+  // 브랜치가 이미 선택돼 있으면 새 유형 기준으로 업데이트 방식 표시를 다시 계산
+  const selectedBranchEl = $el('branchSelectList').querySelector('.branch-select-item.selected');
+  if (selectedBranchEl) selectBranchItem(selectedBranchEl);
 }
 
 function selectUpdateMode(mode) {
@@ -1348,14 +1398,19 @@ function selectUpdateMode(mode) {
 
 async function submitAddRepo() {
   if (!_pendingRepoInfo || !_pendingRepoInfo.branch) { toast('브랜치를 선택해주세요.', 'warning'); return; }
-  if (_pendingRepoInfo.hasReleases && _pendingRepoInfo.branch !== _pendingRepoInfo.defaultBranch && !_pendingRepoInfo.update_mode) {
+  const isPlugin = _pendingRepoInfo.repo_type === 'plugin';
+  if (!isPlugin && _pendingRepoInfo.hasReleases && _pendingRepoInfo.branch !== _pendingRepoInfo.defaultBranch && !_pendingRepoInfo.update_mode) {
     toast('업데이트 방식을 선택해주세요.', 'warning'); return;
   }
-  const { repo, name, component_id, branch, update_mode } = _pendingRepoInfo;
+  const { repo, name, component_id, branch, update_mode, repo_type } = _pendingRepoInfo;
   const btn = $el('addSubmitBtn');
   btn.disabled = true; btn.textContent = '추가 중...';
   try {
-    await callService('private_hacs', 'add_repo', { repo, name, component_id, branch, update_mode: update_mode || 'release' });
+    await callService('private_hacs', 'add_repo', {
+      repo, name, component_id, branch,
+      update_mode: isPlugin ? 'release' : (update_mode || 'release'),
+      repo_type: repo_type || 'integration',
+    });
     closeAddModal();
     toast(name + ' (' + branch + ') 저장소가 추가됐습니다. 잠시 후 목록에 표시됩니다.', 'success', 6000);
     await new Promise(r => setTimeout(r, 5000));
