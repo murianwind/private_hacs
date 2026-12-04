@@ -484,7 +484,15 @@ class GitHubClient:
     async def get_release_assets(self, repo: str, tag: str) -> list[dict]:
         """
         주어진 릴리즈 태그에 첨부된 .js asset 목록을 반환합니다.
-        각 항목은 {"name": 파일명, "browser_download_url": 다운로드 URL}.
+        각 항목은 {"name": 파일명, "url": REST API asset 엔드포인트}.
+
+        asset의 browser_download_url(예: github.com/.../releases/download/...)은
+        의도적으로 쓰지 않는다. 업로드 직후 CDN 전파가 늦어 한동안 404를
+        반환하는 경우가 실제로 있었다(apexcharts-card v1.0.0에서 확인됨).
+        대신 GitHub가 권장하는 REST API asset 엔드포인트
+        (.../releases/assets/{id}, Accept: application/octet-stream)는
+        업로드 직후부터 바로 사용 가능하고 비공개 저장소에서도 동일하게
+        동작한다.
         """
         # 태그 이름에 '/'가 포함될 수 있으므로(예: "releases/2024-01-15") 하나의
         # 경로 세그먼트로 인코딩한다. 그대로 삽입하면 GitHub가 {tag} 파라미터를
@@ -495,7 +503,7 @@ class GitHubClient:
                 return []
             data = await resp.json()
             return [
-                {"name": a["name"], "browser_download_url": a["browser_download_url"]}
+                {"name": a["name"], "url": a["url"]}
                 for a in data.get("assets", [])
                 if isinstance(a, dict) and a.get("name", "").endswith(".js")
             ]
@@ -518,10 +526,15 @@ class GitHubClient:
                 "이 저장소가 빌드된 파일을 릴리즈 asset으로 첨부하는지 확인하세요."
             )
 
+        # REST API asset 엔드포인트에서 바이너리를 받으려면 Accept를
+        # application/octet-stream으로 지정해야 한다(기본 _headers()의
+        # application/vnd.github.v3+json이면 asset 메타데이터 JSON이 온다).
+        download_headers = {**self._headers(), "Accept": "application/octet-stream"}
+
         downloaded: list[tuple[str, bytes]] = []
         for asset in assets:
             async with self._session.get(
-                asset["browser_download_url"], headers=self._headers(), allow_redirects=True
+                asset["url"], headers=download_headers, allow_redirects=True
             ) as resp:
                 if resp.status != 200:
                     raise RuntimeError(
