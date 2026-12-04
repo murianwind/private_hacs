@@ -676,17 +676,23 @@ class TestGetReleaseAssets:
         """
         Given: 릴리즈에 .js 파일과 다른 파일(.txt)이 함께 첨부됨
         When:  get_release_assets 호출
-        Then:  .js 파일만 {name, browser_download_url} 형태로 반환
+        Then:  .js 파일만 {name, url} 형태로 반환한다. 여기서 url은 asset의
+               browser_download_url이 아니라 REST API asset 엔드포인트
+               (.../releases/assets/{id})다 — browser_download_url은 CDN에
+               막 업로드된 asset이 즉시 반영되지 않아 한동안 404를 반환할 수
+               있는 반면, API 엔드포인트는 업로드 직후부터 바로 사용 가능하다.
         """
         release_response = {
             "tag_name": "v2.2.4",
             "assets": [
                 {
                     "name": "apexcharts-card.js",
+                    "url": "https://api.github.com/repos/murianwind/apexcharts-card/releases/assets/111",
                     "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
                 },
                 {
                     "name": "checksum.txt",
+                    "url": "https://api.github.com/repos/murianwind/apexcharts-card/releases/assets/222",
                     "browser_download_url": "https://github.com/x/releases/download/v2.2.4/checksum.txt",
                 },
             ],
@@ -697,7 +703,7 @@ class TestGetReleaseAssets:
         assert result == [
             {
                 "name": "apexcharts-card.js",
-                "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
+                "url": "https://api.github.com/repos/murianwind/apexcharts-card/releases/assets/111",
             }
         ]
 
@@ -774,7 +780,7 @@ class TestDownloadAndInstallPlugin:
             "assets": [
                 {
                     "name": "apexcharts-card.js",
-                    "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
+                    "url": "https://api.github.com/repos/murianwind/apexcharts-card/releases/assets/111",
                 },
             ],
         }
@@ -806,7 +812,7 @@ class TestDownloadAndInstallPlugin:
             "assets": [
                 {
                     "name": "apexcharts-card.js",
-                    "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
+                    "url": "https://api.github.com/repos/murianwind/apexcharts-card/releases/assets/111",
                 },
             ],
         }
@@ -820,6 +826,51 @@ class TestDownloadAndInstallPlugin:
         )
 
         assert result == ["apexcharts-card.js"]
+
+    @pytest.mark.asyncio
+    async def test_given_asset__when_downloaded__then_uses_api_asset_url_with_octet_stream_accept(self):
+        """
+        Given: 릴리즈에 apexcharts-card.js asset이 하나 존재
+        When:  download_and_install_plugin 호출
+        Then:  asset의 browser_download_url이 아니라 REST API asset
+               엔드포인트(asset["url"])로 요청하며, Accept 헤더를
+               "application/octet-stream"으로 보낸다. browser_download_url은
+               asset 업로드 직후 CDN 전파 지연으로 한동안 404를 반환할 수 있어
+               실제 운영 환경에서 재현된 문제이고, GitHub가 공식적으로 권장하는
+               방식은 API asset 엔드포인트 + Accept: application/octet-stream이다.
+        """
+        asset_api_url = "https://api.github.com/repos/murianwind/apexcharts-card/releases/assets/111"
+        release_response = {
+            "tag_name": "v2.2.4",
+            "assets": [{"name": "apexcharts-card.js", "url": asset_api_url}],
+        }
+
+        session = MagicMock()
+        requests: list[tuple[str, dict]] = []
+
+        @asynccontextmanager
+        async def _get(url, headers=None, **kwargs):
+            requests.append((url, headers or {}))
+            resp = MagicMock()
+            resp.status = 200
+            resp.json = AsyncMock(return_value=release_response)
+            resp.read = AsyncMock(return_value=b"console.log(1);")
+            yield resp
+
+        session.get = _get
+        client = GitHubClient(token="test_token", session=session)
+        hass = MagicMock()
+        hass.config.path = MagicMock(return_value="/config/www/community/apexcharts-card")
+        hass.async_add_executor_job = AsyncMock()
+
+        await client.download_and_install_plugin(
+            hass, "murianwind/apexcharts-card", "apexcharts-card", "v2.2.4"
+        )
+
+        assert len(requests) == 2
+        download_url, download_headers = requests[1]
+        assert download_url == asset_api_url
+        assert download_headers.get("Accept") == "application/octet-stream"
 
     @pytest.mark.asyncio
     async def test_given_release_without_js_asset__when_installed__then_raises(self):
@@ -848,7 +899,7 @@ class TestDownloadAndInstallPlugin:
             "assets": [
                 {
                     "name": "apexcharts-card.js",
-                    "browser_download_url": "https://github.com/x/releases/download/v2.2.4/apexcharts-card.js",
+                    "url": "https://api.github.com/repos/murianwind/apexcharts-card/releases/assets/111",
                 },
             ],
         }
