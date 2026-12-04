@@ -506,3 +506,275 @@ class TestDoUninstall:
 
         with pytest.raises(HomeAssistantError):
             await _do_uninstall(hass, "nonexistent")
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 프론트엔드 카드(plugin) 저장소 — release 전용 설치/삭제, 커밋 추적 금지
+# ══════════════════════════════════════════════════════════════════════
+
+def _latest_release_tag(tag="v2.2.4"):
+    return {
+        "type": "release", "version": tag, "download_ref": tag,
+        "release_url": f"https://github.com/x/releases/tag/{tag}",
+        "release_summary": None, "commit_sha": None, "remote_manifest_version": None,
+    }
+
+
+class TestDoAddRepoPlugin:
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_type__when_added__then_update_mode_forced_to_release(self):
+        """
+        Given: repo_type="plugin"인데 update_mode="commit"으로 요청됨
+               (프론트엔드 카드는 소스에 빌드물이 없어 커밋 추적이 불가능)
+        When:  _do_add_repo 호출
+        Then:  config entry에는 update_mode="release", repo_type="plugin"로 저장
+        """
+        repos = []
+        store = make_store()
+        github = AsyncMock()
+        github.get_repo_info = AsyncMock(return_value={"name": "apexcharts-card"})
+        coord = MagicMock()
+        coord.repos = []
+        coord.async_refresh = AsyncMock()
+        coord.async_update_listeners = MagicMock()
+        hass, entry, ed, _ = make_hass_for_services(repos, store, github, coord, {})
+        ed["async_add_entities"] = MagicMock()
+
+        await _do_add_repo(
+            hass, repo="murianwind/apexcharts-card",
+            name="ApexCharts Card", component_id="apexcharts-card",
+            branch="master", update_mode="commit", repo_type="plugin",
+        )
+
+        saved = next(r for r in entry.data[CONF_REPOS] if r["component_id"] == "apexcharts-card")
+        assert saved["repo_type"] == "plugin"
+        assert saved["update_mode"] == "release"
+
+    @pytest.mark.asyncio
+    async def test_given_integration_type__when_added__then_repo_type_saved_as_integration(self):
+        """
+        Given: repo_type 지정 없이(기본값) 저장소 추가
+        When:  _do_add_repo 호출
+        Then:  config entry에 repo_type="integration" 저장 (하위호환 기본값)
+        """
+        repos = []
+        store = make_store()
+        github = AsyncMock()
+        github.get_repo_info = AsyncMock(return_value={"name": "private_hacs"})
+        coord = MagicMock()
+        coord.repos = []
+        coord.async_refresh = AsyncMock()
+        coord.async_update_listeners = MagicMock()
+        hass, entry, ed, _ = make_hass_for_services(repos, store, github, coord, {})
+        ed["async_add_entities"] = MagicMock()
+
+        await _do_add_repo(
+            hass, repo="Murianwind/private_hacs",
+            name="Private HACS", component_id="private_hacs",
+            branch="main", update_mode="release",
+        )
+
+        saved = next(r for r in entry.data[CONF_REPOS] if r["component_id"] == "private_hacs")
+        assert saved["repo_type"] == "integration"
+
+
+class TestDoInstallPlugin:
+
+    def _make_plugin_install_setup(self, repos, store, latest, branch="master"):
+        github = AsyncMock()
+        github.download_and_install_plugin = AsyncMock()
+        entry_key = make_entry_key("apexcharts-card", branch)
+        coord = MagicMock()
+        coord.repos = list(repos)
+        coord.data = {
+            entry_key: {
+                "latest": latest,
+                "repo": "murianwind/apexcharts-card",
+                "repo_type": "plugin",
+            }
+        }
+        coord.async_refresh = AsyncMock()
+        hass, entry, ed, _ = make_hass_for_services(repos, store, github, coord, coord.data)
+        return hass, entry, github
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_with_release__when_install__then_download_and_install_plugin_called(self):
+        """
+        Given: plugin 저장소, 최신 릴리즈 태그 v2.2.4
+        When:  _do_install 호출
+        Then:  github.download_and_install_plugin이 호출되고(download_and_install 아님),
+               store에 installed_version="v2.2.4" 저장
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        hass, _, github = self._make_plugin_install_setup(repos, store, _latest_release_tag())
+
+        await _do_install(hass, "apexcharts-card", "master")
+
+        github.download_and_install_plugin.assert_called_once()
+        github.download_and_install.assert_not_called()
+        saved = store.async_set_branch.call_args_list[0][0][2]
+        assert saved["installed_version"] == "v2.2.4"
+
+    @pytest.mark.asyncio
+    async def test_given_storage_mode_lovelace__when_installed__then_resource_created(self):
+        """
+        Given: plugin 저장소 설치 성공, Lovelace가 스토리지 모드(resources.loaded=True)
+        When:  _do_install 호출
+        Then:  설치된 .js 파일이 Lovelace 리소스로 자동 등록됨 (/local/community/.. 경로)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        hass, _, github = self._make_plugin_install_setup(repos, store, _latest_release_tag())
+        github.download_and_install_plugin = AsyncMock(return_value=["apexcharts-card.js"])
+
+        resources = MagicMock()
+        resources.loaded = True
+        resources.async_items = MagicMock(return_value=[])
+        resources.async_create_item = AsyncMock()
+        hass.data["lovelace"] = {"resources": resources}
+
+        await _do_install(hass, "apexcharts-card", "master")
+
+        resources.async_create_item.assert_called_once()
+        created = resources.async_create_item.call_args[0][0]
+        assert created["url"].startswith("/local/community/apexcharts-card/apexcharts-card.js")
+
+    @pytest.mark.asyncio
+    async def test_given_resource_already_registered__when_reinstalled__then_resource_updated_not_duplicated(self):
+        """
+        Given: 이미 같은 경로로 Lovelace 리소스가 등록돼 있음(이전 버전 쿼리스트링)
+        When:  _do_install 재호출(업데이트)
+        Then:  새 리소스를 추가하지 않고 기존 리소스의 url만 갱신
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        hass, _, github = self._make_plugin_install_setup(repos, store, _latest_release_tag("v2.2.5"))
+        github.download_and_install_plugin = AsyncMock(return_value=["apexcharts-card.js"])
+
+        resources = MagicMock()
+        resources.loaded = True
+        resources.async_items = MagicMock(return_value=[
+            {"id": "existing_id", "url": "/local/community/apexcharts-card/apexcharts-card.js?v=v2.2.4"}
+        ])
+        resources.async_create_item = AsyncMock()
+        resources.async_update_item = AsyncMock()
+        hass.data["lovelace"] = {"resources": resources}
+
+        await _do_install(hass, "apexcharts-card", "master")
+
+        resources.async_create_item.assert_not_called()
+        resources.async_update_item.assert_called_once()
+        assert resources.async_update_item.call_args[0][0] == "existing_id"
+
+    @pytest.mark.asyncio
+    async def test_given_yaml_mode_lovelace__when_installed__then_install_succeeds_without_error(self):
+        """
+        Given: Lovelace가 YAML 모드라 resources 스토리지 컬렉션이 없음(hass.data에 lovelace 없음)
+        When:  _do_install 호출
+        Then:  예외 없이 설치가 완료됨 (리소스 등록은 best-effort — 실패해도 설치 자체는 성공)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        hass, _, github = self._make_plugin_install_setup(repos, store, _latest_release_tag())
+        github.download_and_install_plugin = AsyncMock(return_value=["apexcharts-card.js"])
+        # hass.data에 "lovelace" 키 자체가 없는 상태(YAML 모드 등) 그대로 둠
+
+        await _do_install(hass, "apexcharts-card", "master")
+
+        store.async_set_branch.assert_called()
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_without_release__when_install__then_raises_error(self):
+        """
+        Given: plugin 저장소인데 latest.type이 branch (릴리즈/태그가 전혀 없음)
+        When:  _do_install 호출
+        Then:  HomeAssistantError 발생 (소스 브랜치만으로는 설치 불가)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        latest_branch_only = {
+            "type": "branch", "version": "abc1234", "download_ref": "master",
+            "release_url": "https://github.com/x/commits/master",
+            "release_summary": None, "commit_sha": "abc1234567", "remote_manifest_version": None,
+        }
+        hass, _, github = self._make_plugin_install_setup(repos, store, latest_branch_only)
+
+        with pytest.raises(HomeAssistantError):
+            await _do_install(hass, "apexcharts-card", "master")
+
+        github.download_and_install_plugin.assert_not_called()
+
+
+class TestDoUninstallPlugin:
+
+    @pytest.mark.asyncio
+    async def test_given_installed_plugin__when_uninstalled__then_uninstall_plugin_called(self):
+        """
+        Given: coordinator.data에 repo_type="plugin"인 apexcharts-card 있음
+        When:  _do_uninstall 호출
+        Then:  github.uninstall_plugin이 호출됨 (github.uninstall 아님)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        github = AsyncMock()
+        github.uninstall_plugin = AsyncMock()
+        github.uninstall = AsyncMock()
+        coord = MagicMock()
+        coord.repos = list(repos)
+        coord.data = {
+            "apexcharts-card@master": {"component_id": "apexcharts-card", "repo_type": "plugin"}
+        }
+        coord.async_refresh = AsyncMock()
+        hass, _, _, _ = make_hass_for_services(repos, store, github, coord, coord.data)
+
+        await _do_uninstall(hass, "apexcharts-card")
+
+        github.uninstall_plugin.assert_called_once_with(hass, "apexcharts-card")
+        github.uninstall.assert_not_called()
+        store.async_remove.assert_called_once_with("apexcharts-card")
+
+
+class TestDoSetUpdateModePlugin:
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_repo__when_set_to_commit__then_raises_error(self):
+        """
+        Given: repo_type="plugin"인 저장소
+        When:  _do_set_update_mode(..., "commit") 호출
+        Then:  HomeAssistantError 발생 (프론트엔드 카드는 커밋 추적 불가)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", update_mode="release", repo_type="plugin",
+        )]
+        store = make_store()
+        github = AsyncMock()
+        coord = MagicMock()
+        coord.repos = list(repos)
+        coord.data = {"apexcharts-card@master": {"update_mode": "release", "repo_type": "plugin"}}
+        coord.async_update_listeners = MagicMock()
+        coord.async_refresh = AsyncMock()
+        hass, entry, _, _ = make_hass_for_services(repos, store, github, coord, coord.data)
+
+        with pytest.raises(HomeAssistantError):
+            await _do_set_update_mode(hass, "apexcharts-card", "master", "commit")

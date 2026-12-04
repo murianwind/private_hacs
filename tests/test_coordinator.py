@@ -252,7 +252,7 @@ def _make_coord(hass, repos, github, store=None):
     hass.config_entries.async_entries = MagicMock(return_value=[])
     # 실제 파일시스템 없이 테스트하므로 설치 여부는 store에 버전이 있으면 True로 간주
     original_check = coord._check_installed
-    async def _patched_check(component_id):
+    async def _patched_check(component_id, repo_type="integration"):
         s = coord.store
         # store에 해당 component_id 브랜치 중 installed_version이 있으면 True
         for r in coord.repos:
@@ -1098,3 +1098,148 @@ class TestTransientFetchFailurePreservesPreviousData:
 
         assert result[key]["has_update"] is False
         assert result[key]["latest"] is None
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 프론트엔드 카드(plugin) 저장소 — 커밋 추적 미지원, www/community 경로,
+# manifest.json 없이 store 기록만으로 설치 버전 판단
+# ══════════════════════════════════════════════════════════════════════
+
+class TestPluginRepo:
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_not_installed__when_polled__then_checks_www_community_path(self, hass):
+        """
+        Given: repo_type=plugin 저장소, 아직 미설치
+        When:  _async_update_data 실행
+        Then:  is_installed=False, repo_type이 결과에 그대로 포함됨
+        """
+        github = AsyncMock()
+        github.resolve_latest = AsyncMock(return_value=_release_latest("v2.2.4"))
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            update_mode="release", repo_type="plugin",
+        )]
+        coord = _make_coord(hass, repos, github)
+
+        result = await coord._async_update_data()
+        key = make_entry_key("apexcharts-card", "main")
+
+        assert result[key]["is_installed"] is False
+        assert result[key]["repo_type"] == "plugin"
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_installed_older_tag__when_polled__then_has_update_true(self, hass):
+        """
+        Given: plugin 저장소, store에 설치된 릴리즈 태그(v2.2.0), 최신은 v2.2.4
+        When:  _async_update_data 실행
+        Then:  has_update=True (태그 문자열 비교로 판단 — SHA 개념 없음)
+        """
+        store = make_store({
+            ("apexcharts-card", "main"): {"installed_version": "v2.2.0"},
+        })
+        github = AsyncMock()
+        github.resolve_latest = AsyncMock(return_value=_release_latest("v2.2.4"))
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            update_mode="release", repo_type="plugin",
+        )]
+        coord = _make_coord(hass, repos, github, store)
+
+        result = await coord._async_update_data()
+        key = make_entry_key("apexcharts-card", "main")
+
+        assert result[key]["has_update"] is True
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_installed_same_tag__when_polled__then_has_update_false(self, hass):
+        """
+        Given: plugin 저장소, 설치된 태그와 최신 태그가 동일(v2.2.4)
+        When:  _async_update_data 실행
+        Then:  has_update=False
+        """
+        store = make_store({
+            ("apexcharts-card", "main"): {"installed_version": "v2.2.4"},
+        })
+        github = AsyncMock()
+        github.resolve_latest = AsyncMock(return_value=_release_latest("v2.2.4"))
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            update_mode="release", repo_type="plugin",
+        )]
+        coord = _make_coord(hass, repos, github, store)
+
+        result = await coord._async_update_data()
+        key = make_entry_key("apexcharts-card", "main")
+
+        assert result[key]["has_update"] is False
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_no_release_exists__when_polled__then_update_mode_not_switched_to_commit(self, hass):
+        """
+        Given: plugin 저장소인데 릴리즈/태그가 전혀 없음
+               (resolve_latest가 3순위 branch 타입으로 폴백)
+        When:  _async_update_data 실행
+        Then:  update_mode는 release로 유지되고 commit으로 자동 전환되지 않음
+               (프론트엔드 카드는 소스 브랜치만으로는 설치 불가하므로
+               커밋 추적으로 전환해봐야 의미가 없다)
+        """
+        github = AsyncMock()
+        github.resolve_latest = AsyncMock(return_value=_commit_latest())
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            update_mode="release", repo_type="plugin",
+        )]
+        coord = _make_coord(hass, repos, github)
+
+        result = await coord._async_update_data()
+        key = make_entry_key("apexcharts-card", "main")
+
+        assert result[key]["update_mode"] == "release"
+        assert coord.repos[0]["update_mode"] == "release"
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_with_commit_mode_stored__when_polled__then_forced_back_to_release(self, hass):
+        """
+        Given: 과거 데이터 등으로 plugin 저장소에 update_mode=commit이 저장되어 있음
+        When:  _async_update_data 실행
+        Then:  resolve_branch_latest가 아니라 resolve_latest가 호출됨 (release로 강제)
+        """
+        github = AsyncMock()
+        github.resolve_latest = AsyncMock(return_value=_release_latest("v2.2.4"))
+        github.resolve_branch_latest = AsyncMock(return_value=_commit_latest())
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            update_mode="commit", repo_type="plugin",
+        )]
+        coord = _make_coord(hass, repos, github)
+
+        result = await coord._async_update_data()
+
+        github.resolve_latest.assert_called_once()
+        github.resolve_branch_latest.assert_not_called()
+        assert result[make_entry_key("apexcharts-card", "main")]["update_mode"] == "release"
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_repo__when_polled__then_has_icon_always_false_without_disk_check(self, hass):
+        """
+        Given: plugin 저장소
+        When:  _async_update_data 실행
+        Then:  has_icon=False이며, brand/icon.png 디스크 조회(executor)가 일어나지 않음
+               (통합구성요소의 brand 폴더 관례는 plugin에는 없음)
+        """
+        github = AsyncMock()
+        github.resolve_latest = AsyncMock(return_value=_release_latest("v2.2.4"))
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            update_mode="release", repo_type="plugin",
+        )]
+        coord = _make_coord(hass, repos, github)
+        hass.async_add_executor_job = AsyncMock(return_value=False)
+
+        result = await coord._async_update_data()
+        key = make_entry_key("apexcharts-card", "main")
+
+        assert result[key]["has_icon"] is False
+        for call in hass.async_add_executor_job.call_args_list:
+            assert "brand" not in str(call)

@@ -11,7 +11,13 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_REPOS, DOMAIN
+from .const import (
+    CONF_REPOS,
+    DOMAIN,
+    REPO_TYPE_INTEGRATION,
+    REPO_TYPE_PLUGIN,
+    REPO_TYPES,
+)
 from .coordinator import make_entry_key
 from .helpers import normalize_repo_config
 
@@ -48,6 +54,7 @@ _SCHEMA_ADD_REPO = vol.Schema(
         vol.Required("component_id"): cv.string,
         vol.Optional("branch", default="main"): cv.string,
         vol.Optional("update_mode", default="release"): vol.In(["release", "commit"]),
+        vol.Optional("repo_type", default=REPO_TYPE_INTEGRATION): vol.In(REPO_TYPES),
     }
 )
 _SCHEMA_REMOVE_REPO = vol.Schema(
@@ -104,6 +111,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             component_id=call.data["component_id"],
             branch=call.data.get("branch", "main"),
             update_mode=call.data.get("update_mode", "release"),
+            repo_type=call.data.get("repo_type", REPO_TYPE_INTEGRATION),
         )
 
     async def handle_remove_repo(call: ServiceCall) -> None:
@@ -184,6 +192,60 @@ def _require_entry_data(hass: HomeAssistant) -> dict:
 
 
 # ------------------------------------------------------------------
+# Lovelace 리소스 자동 등록 — 프론트엔드 카드(plugin) 설치 전용
+# ------------------------------------------------------------------
+
+async def _ensure_lovelace_resources(
+    hass: HomeAssistant, component_id: str, filenames: list[str], version: str
+) -> None:
+    """
+    설치된 프론트엔드 카드(.js)를 Lovelace 리소스에 자동으로 등록/갱신합니다.
+
+    Lovelace가 스토리지 모드일 때만 가능합니다(resources 컬렉션이 로드돼
+    있어야 함). YAML 모드 등으로 불가능하면 설치 자체는 그대로 성공시키고
+    수동 등록 방법을 로그로 안내합니다(best-effort — 설치를 막지 않음).
+
+    같은 파일 경로(쿼리스트링 제외)로 이미 등록된 리소스가 있으면 새로
+    추가하지 않고 url만 갱신해서(버전 쿼리스트링 교체) 브라우저 캐시를
+    무효화하고, 재설치할 때마다 리소스가 중복 등록되는 것을 막습니다.
+    """
+    lovelace_data = hass.data.get("lovelace")
+    resources = (
+        lovelace_data.get("resources")
+        if isinstance(lovelace_data, dict)
+        else getattr(lovelace_data, "resources", None)
+    )
+
+    if resources is None or not getattr(resources, "loaded", False):
+        _LOGGER.info(
+            "'%s' Lovelace 리소스 자동 등록 불가(스토리지 모드가 아님). "
+            "설정 > 대시보드 > 리소스에서 /local/community/%s/{파일명}을 수동으로 추가하세요.",
+            component_id, component_id,
+        )
+        return
+
+    for filename in filenames:
+        base_url = f"/local/community/{component_id}/{filename}"
+        url = f"{base_url}?v={version}"
+        try:
+            existing = next(
+                (item for item in resources.async_items()
+                 if item.get("url", "").split("?")[0] == base_url),
+                None,
+            )
+            if existing:
+                await resources.async_update_item(existing["id"], {"url": url})
+            else:
+                await resources.async_create_item({"res_type": "module", "url": url})
+        except Exception as err:
+            _LOGGER.warning(
+                "'%s' Lovelace 리소스 자동 등록 실패: %s — "
+                "설정 > 대시보드 > 리소스에서 %s을 수동으로 추가하세요.",
+                component_id, err, base_url,
+            )
+
+
+# ------------------------------------------------------------------
 # Service implementations
 # ------------------------------------------------------------------
 
@@ -204,18 +266,34 @@ async def _do_install(
     if latest is None:
         raise HomeAssistantError(f"'{entry_key}' 버전 정보가 없습니다. 새로고침 후 다시 시도하세요.")
 
+    repo_type: str = repo_data.get("repo_type", REPO_TYPE_INTEGRATION)
+    if repo_type == REPO_TYPE_PLUGIN and latest.get("type") not in ("release", "tag"):
+        raise HomeAssistantError(
+            "이 저장소에는 릴리즈/태그가 없습니다. 프론트엔드 카드는 빌드된 "
+            "파일이 릴리즈 asset으로 첨부된 경우에만 설치할 수 있습니다."
+        )
+
     repo: str = repo_data["repo"]
     download_ref = ref if ref else latest["download_ref"]
     install_version = ref if ref else latest["version"]
 
     _LOGGER.debug("Installing %s from %s @ %s", entry_key, repo, download_ref)
 
+    saved_files: list[str] = []
     try:
-        await github.download_and_install(hass, repo, component_id, download_ref)
+        if repo_type == REPO_TYPE_PLUGIN:
+            saved_files = await github.download_and_install_plugin(
+                hass, repo, component_id, download_ref
+            )
+        else:
+            await github.download_and_install(hass, repo, component_id, download_ref)
     except Exception as exc:
         raise HomeAssistantError(f"설치 실패: {exc}") from exc
 
-    if component_id == DOMAIN:
+    if repo_type == REPO_TYPE_PLUGIN:
+        await _ensure_lovelace_resources(hass, component_id, saved_files, install_version)
+
+    if repo_type == REPO_TYPE_INTEGRATION and component_id == DOMAIN:
         # Private HACS가 자기 자신을 재설치하면 download_and_install이
         # custom_components/private_hacs/ 전체를 git 저장소 내용으로
         # 덮어쓴다. frontend/js/panel.js, marked.min.js는 git 저장소에
@@ -276,14 +354,21 @@ async def _do_uninstall(hass: HomeAssistant, component_id: str) -> None:
     github = ed["github"]
     store = ed["store"]
 
-    # component_id에 해당하는 entry_key가 하나라도 있는지 확인
-    if coordinator.data is None or not any(
-        d.get("component_id") == component_id for d in coordinator.data.values()
-    ):
+    # component_id에 해당하는 entry를 찾아 repo_type을 확인
+    matching_entry = next(
+        (d for d in (coordinator.data or {}).values() if d.get("component_id") == component_id),
+        None,
+    )
+    if matching_entry is None:
         raise HomeAssistantError(f"'{component_id}'를 찾을 수 없습니다.")
 
+    repo_type = matching_entry.get("repo_type", REPO_TYPE_INTEGRATION)
+
     try:
-        await github.uninstall(hass, component_id)
+        if repo_type == REPO_TYPE_PLUGIN:
+            await github.uninstall_plugin(hass, component_id)
+        else:
+            await github.uninstall(hass, component_id)
     except Exception as exc:
         raise HomeAssistantError(f"삭제 실패: {exc}") from exc
 
@@ -301,7 +386,18 @@ async def _do_refresh(hass: HomeAssistant) -> None:
 async def _do_add_repo(
     hass: HomeAssistant, repo: str, name: str, component_id: str, branch: str,
     update_mode: str = "release",
+    repo_type: str = REPO_TYPE_INTEGRATION,
 ) -> None:
+    # 프론트엔드 카드(plugin)는 소스 브랜치에 빌드물이 없는 경우가 많아
+    # 커밋 추적을 지원하지 않는다. 호출 측(UI, 서비스 호출 등)이 실수로
+    # commit을 넘기더라도 항상 release로 강제한다.
+    if repo_type == REPO_TYPE_PLUGIN and update_mode != "release":
+        _LOGGER.info(
+            "add_repo: repo_type=plugin은 커밋 추적을 지원하지 않아 "
+            "update_mode를 release로 강제합니다 (%s)", component_id,
+        )
+        update_mode = "release"
+
     entry = _get_entry(hass)
     if entry is None:
         raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
@@ -344,6 +440,7 @@ async def _do_add_repo(
         "component_id": component_id, "branch": branch,
         "active": new_active,
         "update_mode": update_mode,
+        "repo_type": repo_type,
     }
     current_repos.append(new_repo_cfg)
 
@@ -499,16 +596,27 @@ async def _do_set_update_mode(
 
     current_repos: list[dict] = normalize_repo_config(list(entry.data.get(CONF_REPOS, [])))
     found = False
-    new_repos = []
+    target_repo_type = REPO_TYPE_INTEGRATION
     for r in current_repos:
         if r["component_id"] == component_id and r.get("branch", "main") == branch:
-            new_repos.append({**r, "update_mode": update_mode})
             found = True
-        else:
-            new_repos.append(r)
+            target_repo_type = r.get("repo_type", REPO_TYPE_INTEGRATION)
+            break
 
     if not found:
         raise HomeAssistantError(f"'{component_id}@{branch}'를 찾을 수 없습니다.")
+
+    if target_repo_type == REPO_TYPE_PLUGIN and update_mode == "commit":
+        raise HomeAssistantError(
+            "프론트엔드 카드는 소스 브랜치에 빌드물이 없어 커밋 추적을 지원하지 않습니다."
+        )
+
+    new_repos = [
+        {**r, "update_mode": update_mode}
+        if r["component_id"] == component_id and r.get("branch", "main") == branch
+        else r
+        for r in current_repos
+    ]
 
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, CONF_REPOS: new_repos}
