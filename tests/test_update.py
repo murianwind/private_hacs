@@ -321,12 +321,15 @@ class TestExtraStateAttributes:
         assert attrs["latest_type"] == "release"
         assert attrs["has_icon"] is False
         assert attrs["repo_type"] == "integration"
+        assert attrs["repo_type_label"] == "통합구성요소"
 
     def test_given_plugin_repo__when_read__then_repo_type_exposed(self, hass):
         """
         Given: 프론트엔드 카드(plugin) 저장소
         When:  extra_state_attributes 읽기
         Then:  repo_type="plugin"이 노출됨 (패널 UI가 커밋 추적 토글을 숨기는 데 사용)
+               repo_type_label="프론트엔드 카드"가 노출됨 (자동화/알림 등에서
+               repo_type 코드값을 직접 해석하지 않고 바로 쓸 수 있는 한글 표시용)
         """
         repo_cfg = make_repo_item(repo_type="plugin")
         entry_key = make_entry_key("private_hacs", "main")
@@ -334,7 +337,9 @@ class TestExtraStateAttributes:
         data["repo_type"] = "plugin"
         entity = _make_entity(hass, repo_cfg, {entry_key: data})
 
-        assert entity.extra_state_attributes["repo_type"] == "plugin"
+        attrs = entity.extra_state_attributes
+        assert attrs["repo_type"] == "plugin"
+        assert attrs["repo_type_label"] == "프론트엔드 카드"
 
     def test_given_commit_branch__when_read__then_sha_included(self, hass):
         """
@@ -402,6 +407,7 @@ class TestExtraStateAttributes:
         assert attrs["branch"] == "main"
         assert attrs["update_mode"] == "release"
         assert attrs["version_source"] == "none"
+        assert attrs["repo_type_label"] == "통합구성요소"
 
 
 # ══════════════════════════════════════════════════════════════════════

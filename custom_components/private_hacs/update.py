@@ -227,6 +227,14 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
             # 패널 UI가 커밋 추적 토글을 보여줄지 판단하는 데 사용.
             # 프론트엔드 카드(plugin)는 커밋 추적을 지원하지 않는다.
             "repo_type": self._repo_data.get("repo_type", "integration"),
+            # repo_type은 코드값("integration"/"plugin")이라 자동화/알림 등
+            # 패널 UI 바깥에서 그대로 쓰기엔 바로 와닿지 않는다. 한글 표시용
+            # 라벨을 별도로 노출해 바로 사용할 수 있게 한다.
+            "repo_type_label": (
+                "프론트엔드 카드"
+                if self._repo_data.get("repo_type", "integration") == "plugin"
+                else "통합구성요소"
+            ),
             # commit 모드는 릴리즈를 조회하지 않으므로 latest_type만으로는
             # "릴리즈가 진짜 없는지" 판단할 수 없다. coordinator가 캐시해둔
             # 값을 그대로 노출해 패널 UI가 모드 전환 가능 여부를 정확히
