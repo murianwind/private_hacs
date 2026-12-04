@@ -795,6 +795,7 @@ function groupHTML(componentId, branches) {
   const readmeLink = first.repo_url
     ? '<a href="javascript:void(0)" onclick="openReadmeModal(\'' + esc(first.repo_url) + '\',\'' + esc(first.name) + '\')" class="readme-link" title="README 보기">README</a>'
     : '';
+  const repoTypeLabel = first.repo_type === 'plugin' ? '프론트엔드 카드' : '통합구성요소';
   const branchRows = branches.map(r => branchRowHTML(r)).join('');
 
   return '<div class="repo-group' + (hasAnyUpdate ? ' has-update' : '') + '">'
@@ -805,7 +806,7 @@ function groupHTML(componentId, branches) {
     + '<div class="group-title" ' + titleClick + '>' + esc(first.name) + '</div>'
     + readmeLink
     + '</div>'
-    + '<div class="group-component-id">' + esc(componentId) + '</div>'
+    + '<div class="group-component-id">' + esc(componentId) + ' ' + repoTypeLabel + '</div>'
     + '</div>'
     + '</div>'
     + branchRows
@@ -946,6 +947,20 @@ function esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
+// repo_type('plugin'/'integration')에 따라 설치 완료 후 적용 방법이 다르다.
+// - integration: custom_components/ 파이썬 코드가 바뀌므로 HA 재시작이 필요.
+// - plugin: Lovelace 리소스가 설치 시점에 즉시 등록되므로 재시작이 필요 없고,
+//   브라우저 새로고침만으로 적용된다(services.py의 _ensure_lovelace_resources 참고).
+function repoTypeOf(componentId, branch) {
+  const r = repos.find(x => x.component_id === componentId && x.branch === branch);
+  return r ? r.repo_type : 'integration';
+}
+function installDoneSuffix(repoType) {
+  return repoType === 'plugin'
+    ? '브라우저를 새로고침하면 적용됩니다.'
+    : 'HA를 재시작해야 적용됩니다.';
+}
+
 // ── 브랜치 토글 ──
 async function toggleBranch(componentId, branch, active) {
   const key = componentId + '@' + branch;
@@ -990,7 +1005,7 @@ async function toggleBranch(componentId, branch, active) {
           toast(name + ' (' + branch + ') 설치 중...', 'info');
           try {
             await callService('private_hacs', 'install', { component_id: componentId, branch });
-            toast(name + ' (' + branch + ') 설치 완료! HA를 재시작해야 적용됩니다.', 'success', 7000);
+            toast(name + ' (' + branch + ') 설치 완료! ' + installDoneSuffix(repoTypeOf(componentId, branch)), 'success', 7000);
             repos = await fetchRepos(); renderAll();
           } catch (err) { toast('설치 실패: ' + err.message, 'error', 6000); }
           finally { busyKeys.delete(key); renderRepos(); }
@@ -1003,7 +1018,7 @@ async function toggleBranch(componentId, branch, active) {
           toast(name + ' (' + branch + ') 업데이트 중...', 'info');
           try {
             await callService('private_hacs', 'install', { component_id: componentId, branch });
-            toast(name + ' (' + branch + ') 업데이트 완료! HA를 재시작해야 적용됩니다.', 'success', 7000);
+            toast(name + ' (' + branch + ') 업데이트 완료! ' + installDoneSuffix(repoTypeOf(componentId, branch)), 'success', 7000);
             repos = await fetchRepos(); renderAll();
           } catch (err) { toast('업데이트 실패: ' + err.message, 'error', 6000); }
           finally { busyKeys.delete(key); renderRepos(); }
@@ -1048,7 +1063,7 @@ async function install(componentId, branch, name) {
   toast(name + ' (' + branch + ') 설치 중...', 'info');
   try {
     await callService('private_hacs', 'install', { component_id: componentId, branch });
-    toast(name + ' (' + branch + ') 설치 완료! HA를 재시작해야 적용됩니다.', 'success', 6000);
+    toast(name + ' (' + branch + ') 설치 완료! ' + installDoneSuffix(repoTypeOf(componentId, branch)), 'success', 6000);
     repos = await fetchRepos(); renderAll();
   } catch (err) { toast('설치 실패: ' + err.message, 'error', 6000); }
   finally { busyKeys.delete(key); renderRepos(); }
@@ -1188,7 +1203,7 @@ async function confirmReleaseInstall() {
   toast(name + ' ' + selectedTag + ' ' + label + ' 중...', 'info');
   try {
     await callService('private_hacs', 'install', { component_id: componentId, branch, ref: selectedTag });
-    toast(name + ' ' + selectedTag + ' ' + label + ' 완료! HA를 재시작해야 적용됩니다.', 'success', 6000);
+    toast(name + ' ' + selectedTag + ' ' + label + ' 완료! ' + installDoneSuffix(repoTypeOf(componentId, branch)), 'success', 6000);
     repos = await fetchRepos(); renderAll();
   } catch (err) { toast(label + ' 실패: ' + err.message, 'error', 6000); }
   finally { busyKeys.delete(key); renderRepos(); }
