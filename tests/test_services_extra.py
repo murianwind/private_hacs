@@ -457,7 +457,6 @@ class TestDoChangeBranch:
         Given: main 브랜치가 커밋 추적으로 등록되고 설치됨
         When:  _do_change_branch(branch="main", new_branch="dev") 호출
         Then:  store.async_remove_branch가 기존 브랜치(main)에 대해 호출됨
-               (새 브랜치는 재설치가 필요하므로 설치 상태를 가져오지 않는다)
         """
         repos = [make_repo_item(branch="main", update_mode="commit")]
         store = make_store()
@@ -470,7 +469,35 @@ class TestDoChangeBranch:
             )
             await _do_change_branch(hass, "private_hacs", "main", "dev")
 
-        store.async_remove_branch.assert_called_once_with("private_hacs", "main")
+        store.async_remove_branch.assert_any_call("private_hacs", "main")
+
+    @pytest.mark.asyncio
+    async def test_given_new_branch_has_leftover_store_data__when_changed__then_new_branch_state_also_cleared(self):
+        """
+        Given: 과거에 dev 브랜치를 등록·설치했다가 등록 해제한 적이 있어
+               store에 dev의 installed_version이 남아있음(제거해도 store는
+               보존되는 기존 설계, _do_remove_repo 참고). 지금은 main 브랜치가
+               커밋 추적으로 등록됨
+        When:  _do_change_branch(branch="main", new_branch="dev") 호출
+        Then:  새로 전환하는 dev 브랜치의 store 기록도 함께 초기화된다
+               (그렇지 않으면 실제로는 재설치 전인데도 과거 dev 설치 기록이
+               남아 "최신"으로 잘못 표시될 수 있다 — PR #18 리뷰에서 발견된
+               엣지 케이스)
+        """
+        repos = [make_repo_item(branch="main", update_mode="commit")]
+        store = make_store(installed={
+            ("private_hacs", "dev"): {"installed_version": "stale-old-version"},
+        })
+        github = AsyncMock()
+        hass, entry, ed, coord = make_hass_for_services(repos, store, github)
+
+        with patch("custom_components.private_hacs.services.er") as mock_er:
+            mock_er.async_get.return_value = MagicMock(
+                async_get_entity_id=MagicMock(return_value=None)
+            )
+            await _do_change_branch(hass, "private_hacs", "main", "dev")
+
+        store.async_remove_branch.assert_any_call("private_hacs", "dev")
 
     @pytest.mark.asyncio
     async def test_given_release_mode_branch__when_changed__then_raises_error(self):

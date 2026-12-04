@@ -762,6 +762,12 @@ async def _do_change_branch(
     전환 후에는 새 브랜치 기준으로 다시 설치해야 적용된다. 브랜치마다
     파일 내용이 다를 수 있으므로 기존 설치 상태(installed_version/sha)는
     그대로 유지하지 않고 초기화한다.
+
+    전환 대상(new_branch)의 store 기록도 함께 초기화한다. remove_repo는
+    "store는 보존"하므로, 과거에 같은 component_id로 new_branch를
+    등록·설치했다가 등록 해제한 적이 있다면 그 installed_version이 store에
+    남아있을 수 있다. 이를 지우지 않으면 실제로는 재설치 전인데도 과거
+    기록 때문에 "최신"으로 잘못 표시된다.
     """
     new_branch = new_branch.strip()
     if not new_branch:
@@ -807,6 +813,7 @@ async def _do_change_branch(
     if ed:
         store = ed["store"]
         await store.async_remove_branch(component_id, branch)
+        await store.async_remove_branch(component_id, new_branch)
 
         coordinator = ed["coordinator"]
         coordinator.repos = new_repos
