@@ -847,6 +847,30 @@ class TestWritePluginFiles:
             with open(saved, "rb") as f:
                 assert f.read() == b"console.log(1);"
 
+    def test_given_stale_asset_from_previous_release__when_upgraded__then_removed(self):
+        """
+        Given: 이전 릴리즈가 남긴 파일(apexcharts-card-old.js)이 dest_dir에 이미 있음
+        When:  새 릴리즈 asset(apexcharts-card.js)만으로 _write_plugin_files 재호출
+        Then:  새 파일만 남고 이전 릴리즈의 파일은 제거됨 (업그레이드 시 asset 이름이
+               바뀌거나 사라져도 오래된 파일이 남아 중복 로드되지 않도록)
+        """
+        with tempfile.TemporaryDirectory() as base:
+            dest_dir = os.path.join(base, "community", "apexcharts-card")
+            os.makedirs(dest_dir)
+            stale_path = os.path.join(dest_dir, "apexcharts-card-old.js")
+            with open(stale_path, "wb") as f:
+                f.write(b"console.log('old');")
+
+            GitHubClient._write_plugin_files(
+                [("apexcharts-card.js", b"console.log('new');")], dest_dir
+            )
+
+            assert not os.path.exists(stale_path)
+            new_path = os.path.join(dest_dir, "apexcharts-card.js")
+            assert os.path.isfile(new_path)
+            with open(new_path, "rb") as f:
+                assert f.read() == b"console.log('new');"
+
 
 class TestUninstallPlugin:
 

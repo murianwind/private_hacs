@@ -578,6 +578,39 @@ class TestDoAddRepoPlugin:
         saved = next(r for r in entry.data[CONF_REPOS] if r["component_id"] == "private_hacs")
         assert saved["repo_type"] == "integration"
 
+    @pytest.mark.asyncio
+    async def test_given_existing_branch_is_plugin__when_adding_sibling_as_integration__then_raises_error(self):
+        """
+        Given: 같은 component_id("apexcharts-card")가 이미 repo_type="plugin"으로 등록됨
+        When:  같은 component_id에 repo_type="integration"인 새 브랜치를 추가 시도
+        Then:  HomeAssistantError 발생 (같은 component_id에 서로 다른 저장소 유형을
+               섞어 등록하면 커밋 추적/설치 경로 판단에 쓰이는 coordinator의
+               component_id 단위 캐시와 삭제 로직이 어느 브랜치를 기준으로 할지
+               알 수 없게 되므로 애초에 금지)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        github = AsyncMock()
+        github.get_repo_info = AsyncMock(return_value={"name": "apexcharts-card"})
+        coord = MagicMock()
+        coord.repos = list(repos)
+        coord.async_refresh = AsyncMock()
+        coord.async_update_listeners = MagicMock()
+        hass, entry, ed, _ = make_hass_for_services(repos, store, github, coord, {})
+        ed["async_add_entities"] = MagicMock()
+
+        with pytest.raises(HomeAssistantError):
+            await _do_add_repo(
+                hass, repo="murianwind/apexcharts-card",
+                name="ApexCharts Card", component_id="apexcharts-card",
+                branch="dev", update_mode="release", repo_type="integration",
+            )
+
+        assert len(entry.data[CONF_REPOS]) == 1
+
 
 class TestDoInstallPlugin:
 
@@ -698,6 +731,67 @@ class TestDoInstallPlugin:
         store.async_set_branch.assert_called()
 
     @pytest.mark.asyncio
+    async def test_given_old_asset_filename_removed_by_new_release__when_upgraded__then_stale_resource_pruned(self):
+        """
+        Given: 이전 릴리즈가 등록한 Lovelace 리소스(apexcharts-card-old.js)가 남아 있고,
+               새 릴리즈는 apexcharts-card.js라는 다른 파일명으로 설치됨
+        When:  _do_install 재호출(업그레이드)
+        Then:  새 파일명은 등록되고, 더 이상 디스크에 없는 이전 파일명의 리소스는
+               제거됨 (남겨두면 대시보드가 삭제된 스크립트를 계속 요청하게 됨)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        hass, _, github = self._make_plugin_install_setup(repos, store, _latest_release_tag())
+        github.download_and_install_plugin = AsyncMock(return_value=["apexcharts-card.js"])
+
+        resources = MagicMock()
+        resources.loaded = True
+        resources.async_items = MagicMock(return_value=[
+            {"id": "stale_id", "url": "/local/community/apexcharts-card/apexcharts-card-old.js?v=v2.2.3"},
+        ])
+        resources.async_create_item = AsyncMock()
+        resources.async_update_item = AsyncMock()
+        resources.async_delete_item = AsyncMock()
+        hass.data["lovelace"] = {"resources": resources}
+
+        await _do_install(hass, "apexcharts-card", "master")
+
+        resources.async_create_item.assert_called_once()
+        resources.async_delete_item.assert_called_once_with("stale_id")
+
+    @pytest.mark.asyncio
+    async def test_given_other_component_resource__when_installed__then_other_resource_not_touched(self):
+        """
+        Given: 다른 component_id("other-card")가 등록한 Lovelace 리소스가 있음
+        When:  apexcharts-card를 설치
+        Then:  다른 component_id의 리소스는 제거되지 않음 (component_id 접두사로만 정리)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        hass, _, github = self._make_plugin_install_setup(repos, store, _latest_release_tag())
+        github.download_and_install_plugin = AsyncMock(return_value=["apexcharts-card.js"])
+
+        resources = MagicMock()
+        resources.loaded = True
+        resources.async_items = MagicMock(return_value=[
+            {"id": "other_id", "url": "/local/community/other-card/other-card.js?v=1"},
+        ])
+        resources.async_create_item = AsyncMock()
+        resources.async_update_item = AsyncMock()
+        resources.async_delete_item = AsyncMock()
+        hass.data["lovelace"] = {"resources": resources}
+
+        await _do_install(hass, "apexcharts-card", "master")
+
+        resources.async_delete_item.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_given_plugin_without_release__when_install__then_raises_error(self):
         """
         Given: plugin 저장소인데 latest.type이 branch (릴리즈/태그가 전혀 없음)
@@ -746,6 +840,69 @@ class TestDoUninstallPlugin:
         }
         coord.async_refresh = AsyncMock()
         hass, _, _, _ = make_hass_for_services(repos, store, github, coord, coord.data)
+
+        await _do_uninstall(hass, "apexcharts-card")
+
+        github.uninstall_plugin.assert_called_once_with(hass, "apexcharts-card")
+
+    @pytest.mark.asyncio
+    async def test_given_registered_lovelace_resource__when_uninstalled__then_resource_removed(self):
+        """
+        Given: 설치 시 등록된 Lovelace 리소스(/local/community/apexcharts-card/...)가 있음
+        When:  _do_uninstall 호출
+        Then:  파일 삭제뿐 아니라 해당 component_id의 Lovelace 리소스도 제거됨
+               (남겨두면 대시보드가 삭제된 스크립트를 계속 요청하게 됨)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        github = AsyncMock()
+        github.uninstall_plugin = AsyncMock()
+        coord = MagicMock()
+        coord.repos = list(repos)
+        coord.data = {
+            "apexcharts-card@master": {"component_id": "apexcharts-card", "repo_type": "plugin"}
+        }
+        coord.async_refresh = AsyncMock()
+        hass, _, _, _ = make_hass_for_services(repos, store, github, coord, coord.data)
+
+        resources = MagicMock()
+        resources.loaded = True
+        resources.async_items = MagicMock(return_value=[
+            {"id": "existing_id", "url": "/local/community/apexcharts-card/apexcharts-card.js?v=v2.2.4"},
+            {"id": "other_id", "url": "/local/community/other-card/other-card.js?v=1"},
+        ])
+        resources.async_delete_item = AsyncMock()
+        hass.data["lovelace"] = {"resources": resources}
+
+        await _do_uninstall(hass, "apexcharts-card")
+
+        resources.async_delete_item.assert_called_once_with("existing_id")
+
+    @pytest.mark.asyncio
+    async def test_given_yaml_mode_lovelace__when_uninstalled__then_succeeds_without_error(self):
+        """
+        Given: Lovelace가 YAML 모드라 resources 스토리지 컬렉션이 없음
+        When:  _do_uninstall 호출
+        Then:  예외 없이 삭제가 완료됨 (리소스 제거는 best-effort)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        github = AsyncMock()
+        github.uninstall_plugin = AsyncMock()
+        coord = MagicMock()
+        coord.repos = list(repos)
+        coord.data = {
+            "apexcharts-card@master": {"component_id": "apexcharts-card", "repo_type": "plugin"}
+        }
+        coord.async_refresh = AsyncMock()
+        hass, _, _, _ = make_hass_for_services(repos, store, github, coord, coord.data)
+        # hass.data에 "lovelace" 키 자체가 없는 상태(YAML 모드 등) 그대로 둠
 
         await _do_uninstall(hass, "apexcharts-card")
 

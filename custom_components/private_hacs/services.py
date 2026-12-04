@@ -195,6 +195,54 @@ def _require_entry_data(hass: HomeAssistant) -> dict:
 # Lovelace 리소스 자동 등록 — 프론트엔드 카드(plugin) 설치 전용
 # ------------------------------------------------------------------
 
+def _get_lovelace_resources(hass: HomeAssistant):
+    """
+    Lovelace 리소스 스토리지 컬렉션을 반환합니다.
+
+    스토리지 모드가 아니라 컬렉션이 없거나 아직 로드되지 않았으면 None을
+    반환합니다(YAML 모드 등 — best-effort, 호출 측에서 설치/삭제를
+    막지 않고 수동 안내만 하도록).
+    """
+    lovelace_data = hass.data.get("lovelace")
+    resources = (
+        lovelace_data.get("resources")
+        if isinstance(lovelace_data, dict)
+        else getattr(lovelace_data, "resources", None)
+    )
+    if resources is None or not getattr(resources, "loaded", False):
+        return None
+    return resources
+
+
+async def _prune_lovelace_resources(
+    resources, component_id: str, keep_filenames: set[str] | None
+) -> None:
+    """
+    component_id가 등록한 Lovelace 리소스(/local/community/{component_id}/*) 중
+    keep_filenames에 없는 것을 제거합니다. keep_filenames가 None이면 전부 제거합니다.
+
+    업그레이드로 asset 파일명이 바뀌거나 사라진 경우, 또는 플러그인을 완전히
+    삭제한 경우 더 이상 디스크에 없는 파일을 계속 요청하는 리소스가 남지
+    않도록 합니다.
+    """
+    prefix = f"/local/community/{component_id}/"
+    for item in list(resources.async_items()):
+        base_url = item.get("url", "").split("?")[0]
+        if not base_url.startswith(prefix):
+            continue
+        filename = base_url[len(prefix):]
+        if keep_filenames is not None and filename in keep_filenames:
+            continue
+        try:
+            await resources.async_delete_item(item["id"])
+        except Exception as err:
+            _LOGGER.warning(
+                "'%s' 오래된 Lovelace 리소스 제거 실패: %s (%s) — "
+                "설정 > 대시보드 > 리소스에서 직접 제거하세요.",
+                component_id, err, base_url,
+            )
+
+
 async def _ensure_lovelace_resources(
     hass: HomeAssistant, component_id: str, filenames: list[str], version: str
 ) -> None:
@@ -208,15 +256,11 @@ async def _ensure_lovelace_resources(
     같은 파일 경로(쿼리스트링 제외)로 이미 등록된 리소스가 있으면 새로
     추가하지 않고 url만 갱신해서(버전 쿼리스트링 교체) 브라우저 캐시를
     무효화하고, 재설치할 때마다 리소스가 중복 등록되는 것을 막습니다.
+    이번 설치에 포함되지 않은(이전 릴리즈에서 남은) 파일명의 리소스는
+    제거합니다.
     """
-    lovelace_data = hass.data.get("lovelace")
-    resources = (
-        lovelace_data.get("resources")
-        if isinstance(lovelace_data, dict)
-        else getattr(lovelace_data, "resources", None)
-    )
-
-    if resources is None or not getattr(resources, "loaded", False):
+    resources = _get_lovelace_resources(hass)
+    if resources is None:
         _LOGGER.info(
             "'%s' Lovelace 리소스 자동 등록 불가(스토리지 모드가 아님). "
             "설정 > 대시보드 > 리소스에서 /local/community/%s/{파일명}을 수동으로 추가하세요.",
@@ -243,6 +287,21 @@ async def _ensure_lovelace_resources(
                 "설정 > 대시보드 > 리소스에서 %s을 수동으로 추가하세요.",
                 component_id, err, base_url,
             )
+
+    await _prune_lovelace_resources(resources, component_id, keep_filenames=set(filenames))
+
+
+async def _remove_lovelace_resources(hass: HomeAssistant, component_id: str) -> None:
+    """플러그인 삭제 시 등록돼 있던 Lovelace 리소스를 전부 제거합니다(best-effort)."""
+    resources = _get_lovelace_resources(hass)
+    if resources is None:
+        _LOGGER.info(
+            "'%s' Lovelace 리소스 자동 제거 불가(스토리지 모드가 아님). "
+            "설정 > 대시보드 > 리소스에서 /local/community/%s/ 관련 항목을 수동으로 제거하세요.",
+            component_id, component_id,
+        )
+        return
+    await _prune_lovelace_resources(resources, component_id, keep_filenames=None)
 
 
 # ------------------------------------------------------------------
@@ -372,6 +431,11 @@ async def _do_uninstall(hass: HomeAssistant, component_id: str) -> None:
     except Exception as exc:
         raise HomeAssistantError(f"삭제 실패: {exc}") from exc
 
+    if repo_type == REPO_TYPE_PLUGIN:
+        # 설치 시 등록한 Lovelace 리소스가 남아 삭제된 스크립트를 계속
+        # 요청하지 않도록 함께 제거한다(best-effort).
+        await _remove_lovelace_resources(hass, component_id)
+
     # 파일을 삭제했으므로 모든 브랜치의 설치 기록 초기화
     await store.async_remove(component_id)
     await coordinator.async_refresh()
@@ -429,6 +493,18 @@ async def _do_add_repo(
     # 같은 component_id가 이미 있으면 새 브랜치는 비활성
     existing_same = [r for r in current_repos if r["component_id"] == component_id]
     new_active = len(existing_same) == 0
+
+    # 같은 component_id에 서로 다른 repo_type을 섞어 등록하면, 설치 경로/
+    # 설치 여부 조회(coordinator)와 삭제(_do_uninstall)가 component_id만으로
+    # 첫 번째 일치 항목을 기준 삼기 때문에 실제 설치된 유형과 다르게 판단될
+    # 수 있다. 이를 막기 위해 기존 항목과 다른 repo_type은 거부한다.
+    if existing_same:
+        existing_repo_type = existing_same[0].get("repo_type", REPO_TYPE_INTEGRATION)
+        if existing_repo_type != repo_type:
+            raise HomeAssistantError(
+                f"'{component_id}'는 이미 '{existing_repo_type}' 유형으로 등록되어 "
+                "있습니다. 같은 component_id에 다른 저장소 유형을 섞어 등록할 수 없습니다."
+            )
 
     _LOGGER.info(
         "add_repo: %s@%s, existing_same=%d, new_active=%s",

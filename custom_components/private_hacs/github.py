@@ -531,7 +531,14 @@ class GitHubClient:
 
     @staticmethod
     def _write_plugin_files(files: list[tuple[str, bytes]], dest_dir: str) -> None:
-        """다운로드한 js 파일들을 dest_dir에 저장합니다 (blocking)."""
+        """다운로드한 js 파일들로 dest_dir 내용을 교체합니다 (blocking).
+
+        업그레이드 시 새 릴리즈의 asset 이름이 바뀌거나 일부가 사라지면
+        이전 릴리즈가 남긴 파일이 dest_dir에 그대로 남아 새 파일과 함께
+        로드될 수 있으므로, 기존 디렉토리를 비우고 이번 릴리즈의 파일만 남긴다.
+        """
+        if os.path.isdir(dest_dir):
+            shutil.rmtree(dest_dir)
         os.makedirs(dest_dir, exist_ok=True)
         for name, content in files:
             with open(os.path.join(dest_dir, name), "wb") as f:
