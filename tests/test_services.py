@@ -711,6 +711,67 @@ class TestDoInstallPlugin:
         assert resources.async_update_item.call_args[0][0] == "existing_id"
 
     @pytest.mark.asyncio
+    async def test_given_resources_not_yet_loaded__when_installed__then_loaded_and_resource_created(self):
+        """
+        Given: 프런트엔드가 아직 완전히 초기화되지 않아 Lovelace 리소스
+               컬렉션이 존재는 하지만 아직 로드되지 않은 상태(loaded=False)
+        When:  _do_install 호출
+        Then:  resources.async_load()를 호출해 강제로 로드한 뒤 리소스를
+               등록한다 (단순히 loaded=False라고 포기하면, 대시보드를 아직
+               한 번도 열지 않은 상태에서 설치해도 리소스가 자동 등록되지
+               않는 문제가 있었음)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        hass, _, github = self._make_plugin_install_setup(repos, store, _latest_release_tag())
+        github.download_and_install_plugin = AsyncMock(return_value=["apexcharts-card.js"])
+
+        resources = MagicMock()
+        resources.loaded = False
+
+        async def _load():
+            resources.loaded = True
+
+        resources.async_load = AsyncMock(side_effect=_load)
+        resources.async_items = MagicMock(return_value=[])
+        resources.async_create_item = AsyncMock()
+        hass.data["lovelace"] = {"resources": resources}
+
+        await _do_install(hass, "apexcharts-card", "master")
+
+        resources.async_load.assert_called_once()
+        resources.async_create_item.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_given_resources_fail_to_load__when_installed__then_install_succeeds_without_error(self):
+        """
+        Given: Lovelace 리소스 컬렉션이 존재하지만 로드 자체가 실패함
+               (예: 스토어 파일 손상 등 예외 상황)
+        When:  _do_install 호출
+        Then:  예외 없이 설치가 완료됨 (리소스 등록은 best-effort — 실패해도
+               설치 자체는 성공)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        hass, _, github = self._make_plugin_install_setup(repos, store, _latest_release_tag())
+        github.download_and_install_plugin = AsyncMock(return_value=["apexcharts-card.js"])
+
+        resources = MagicMock()
+        resources.loaded = False
+        resources.async_load = AsyncMock(side_effect=RuntimeError("store read failed"))
+        hass.data["lovelace"] = {"resources": resources}
+
+        await _do_install(hass, "apexcharts-card", "master")
+
+        store.async_set_branch.assert_called()
+
+    @pytest.mark.asyncio
     async def test_given_yaml_mode_lovelace__when_installed__then_install_succeeds_without_error(self):
         """
         Given: Lovelace가 YAML 모드라 resources 스토리지 컬렉션이 없음(hass.data에 lovelace 없음)
@@ -809,6 +870,35 @@ class TestDoInstallPlugin:
             "release_summary": None, "commit_sha": "abc1234567", "remote_manifest_version": None,
         }
         hass, _, github = self._make_plugin_install_setup(repos, store, latest_branch_only)
+
+        with pytest.raises(HomeAssistantError):
+            await _do_install(hass, "apexcharts-card", "master")
+
+        github.download_and_install_plugin.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_given_plugin_with_tag_only_no_release__when_install__then_raises_error(self):
+        """
+        Given: plugin 저장소의 최신 버전이 순수 git 태그(latest.type="tag")이고
+               이 태그에 대응하는 GitHub Release가 없음(릴리즈 asset을 구할 수
+               없어 설치가 항상 실패할 수밖에 없는 상태)
+        When:  _do_install 호출
+        Then:  download_and_install_plugin을 호출해서 다운로드를 시도하기 전에
+               HomeAssistantError를 발생시켜 거부한다 (프론트엔드 카드는
+               GitHub Release의 asset으로만 배포되므로, 릴리즈가 없는 순수
+               태그는 애초에 설치 대상이 될 수 없다)
+        """
+        repos = [make_repo_item(
+            repo="murianwind/apexcharts-card", component_id="apexcharts-card",
+            branch="master", repo_type="plugin",
+        )]
+        store = make_store()
+        latest_tag_only = {
+            "type": "tag", "version": "v2.2.4", "download_ref": "v2.2.4",
+            "release_url": "https://github.com/x/releases/tag/v2.2.4",
+            "release_summary": None, "commit_sha": None, "remote_manifest_version": None,
+        }
+        hass, _, github = self._make_plugin_install_setup(repos, store, latest_tag_only)
 
         with pytest.raises(HomeAssistantError):
             await _do_install(hass, "apexcharts-card", "master")

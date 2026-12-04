@@ -195,13 +195,17 @@ def _require_entry_data(hass: HomeAssistant) -> dict:
 # Lovelace 리소스 자동 등록 — 프론트엔드 카드(plugin) 설치 전용
 # ------------------------------------------------------------------
 
-def _get_lovelace_resources(hass: HomeAssistant):
+async def _get_lovelace_resources(hass: HomeAssistant):
     """
     Lovelace 리소스 스토리지 컬렉션을 반환합니다.
 
-    스토리지 모드가 아니라 컬렉션이 없거나 아직 로드되지 않았으면 None을
-    반환합니다(YAML 모드 등 — best-effort, 호출 측에서 설치/삭제를
-    막지 않고 수동 안내만 하도록).
+    스토리지 모드가 아니라 컬렉션 자체가 없으면 None을 반환합니다(YAML
+    모드 등). 컬렉션은 있지만 아직 로드되지 않았다면(예: 프런트엔드가
+    완전히 초기화되기 전, 즉 사용자가 대시보드를 한 번도 열지 않은
+    상태에서 설치를 시도한 경우) 직접 로드를 시도합니다 — 단순히
+    loaded=False라고 포기하면 이런 경우 리소스가 영영 자동 등록되지
+    않기 때문입니다. 로드 자체가 실패해도 best-effort로 None을
+    반환해 설치/삭제를 막지 않습니다.
     """
     lovelace_data = hass.data.get("lovelace")
     resources = (
@@ -209,7 +213,15 @@ def _get_lovelace_resources(hass: HomeAssistant):
         if isinstance(lovelace_data, dict)
         else getattr(lovelace_data, "resources", None)
     )
-    if resources is None or not getattr(resources, "loaded", False):
+    if resources is None:
+        return None
+    if not getattr(resources, "loaded", False):
+        try:
+            await resources.async_load()
+        except Exception as err:
+            _LOGGER.debug("Lovelace 리소스 컬렉션 로드 실패: %s", err)
+            return None
+    if not getattr(resources, "loaded", False):
         return None
     return resources
 
@@ -259,7 +271,7 @@ async def _ensure_lovelace_resources(
     이번 설치에 포함되지 않은(이전 릴리즈에서 남은) 파일명의 리소스는
     제거합니다.
     """
-    resources = _get_lovelace_resources(hass)
+    resources = await _get_lovelace_resources(hass)
     if resources is None:
         _LOGGER.info(
             "'%s' Lovelace 리소스 자동 등록 불가(스토리지 모드가 아님). "
@@ -293,7 +305,7 @@ async def _ensure_lovelace_resources(
 
 async def _remove_lovelace_resources(hass: HomeAssistant, component_id: str) -> None:
     """플러그인 삭제 시 등록돼 있던 Lovelace 리소스를 전부 제거합니다(best-effort)."""
-    resources = _get_lovelace_resources(hass)
+    resources = await _get_lovelace_resources(hass)
     if resources is None:
         _LOGGER.info(
             "'%s' Lovelace 리소스 자동 제거 불가(스토리지 모드가 아님). "
@@ -326,10 +338,16 @@ async def _do_install(
         raise HomeAssistantError(f"'{entry_key}' 버전 정보가 없습니다. 새로고침 후 다시 시도하세요.")
 
     repo_type: str = repo_data.get("repo_type", REPO_TYPE_INTEGRATION)
-    if repo_type == REPO_TYPE_PLUGIN and latest.get("type") not in ("release", "tag"):
+    if repo_type == REPO_TYPE_PLUGIN and latest.get("type") != "release":
+        # 프론트엔드 카드는 GitHub Release에 첨부된 asset으로만 배포된다.
+        # latest.type="tag"는 (resolve_latest 기준) 브랜치를 타겟으로 하는
+        # Release 없이 순수 git 태그만 있는 경우로, 해당 태그에는 대응하는
+        # Release 자체가 없어 asset 조회(releases/tags/{tag})가 항상 404로
+        # 실패한다. 다운로드를 시도해서 실패하게 두지 않고 미리 거부한다.
         raise HomeAssistantError(
-            "이 저장소에는 릴리즈/태그가 없습니다. 프론트엔드 카드는 빌드된 "
-            "파일이 릴리즈 asset으로 첨부된 경우에만 설치할 수 있습니다."
+            "이 저장소에는 설치 가능한 릴리즈가 없습니다. 프론트엔드 카드는 "
+            "빌드된 파일이 GitHub Release의 asset으로 첨부된 경우에만 설치할 "
+            "수 있습니다(git 태그만으로는 설치할 수 없습니다)."
         )
 
     repo: str = repo_data["repo"]

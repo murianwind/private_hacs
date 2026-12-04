@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import zipfile
+from urllib.parse import quote
 
 import aiohttp
 
@@ -485,7 +486,10 @@ class GitHubClient:
         주어진 릴리즈 태그에 첨부된 .js asset 목록을 반환합니다.
         각 항목은 {"name": 파일명, "browser_download_url": 다운로드 URL}.
         """
-        url = f"{_GITHUB_API}/repos/{repo}/releases/tags/{tag}"
+        # 태그 이름에 '/'가 포함될 수 있으므로(예: "releases/2024-01-15") 하나의
+        # 경로 세그먼트로 인코딩한다. 그대로 삽입하면 GitHub가 {tag} 파라미터를
+        # 매칭하지 못해 릴리즈가 실제로 존재해도 404가 반환된다.
+        url = f"{_GITHUB_API}/repos/{repo}/releases/tags/{quote(tag, safe='')}"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status != 200:
                 return []

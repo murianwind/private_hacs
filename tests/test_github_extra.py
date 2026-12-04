@@ -702,6 +702,38 @@ class TestGetReleaseAssets:
         ]
 
     @pytest.mark.asyncio
+    async def test_given_tag_containing_slash__when_called__then_tag_url_encoded(self):
+        """
+        Given: 릴리즈 태그 이름에 '/'가 포함됨 (예: "releases/2024-01-15")
+        When:  get_release_assets 호출
+        Then:  요청 URL에 태그가 그대로 여러 경로 세그먼트로 삽입되지 않고
+               하나의 경로 세그먼트로 인코딩되어 전달됨 (그렇지 않으면 GitHub가
+               {tag} 파라미터를 매칭하지 못해 릴리즈가 실제로 존재해도 404가
+               반환됨)
+        """
+        session = MagicMock()
+        requested_urls: list[str] = []
+
+        @asynccontextmanager
+        async def _get(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status = 200
+            resp.json = AsyncMock(return_value={"tag_name": "releases/2024-01-15", "assets": []})
+            yield resp
+
+        session.get = _get
+        client = GitHubClient(token="test_token", session=session)
+
+        await client.get_release_assets("murianwind/apexcharts-card", "releases/2024-01-15")
+
+        assert len(requested_urls) == 1
+        assert requested_urls[0] == (
+            "https://api.github.com/repos/murianwind/apexcharts-card/"
+            "releases/tags/releases%2F2024-01-15"
+        )
+
+    @pytest.mark.asyncio
     async def test_given_release_without_assets__when_called__then_returns_empty_list(self):
         """
         Given: 릴리즈에 asset이 전혀 없음
