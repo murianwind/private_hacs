@@ -360,7 +360,7 @@ async def _do_install(
         # Release 자체가 없어 asset 조회(releases/tags/{tag})가 항상 404로
         # 실패한다. 다운로드를 시도해서 실패하게 두지 않고 미리 거부한다.
         raise HomeAssistantError(
-            "이 저장소에는 설치 가능한 릴리즈가 없습니다. 프론트엔드 카드는 "
+            "이 저장소에는 설치 가능한 릴리즈가 없습니다. 대시보드는 "
             "빌드된 파일이 GitHub Release의 asset으로 첨부된 경우에만 설치할 "
             "수 있습니다(git 태그만으로는 설치할 수 없습니다)."
         )
@@ -717,7 +717,7 @@ async def _do_set_update_mode(
 
     if target_repo_type == REPO_TYPE_PLUGIN and update_mode == "commit":
         raise HomeAssistantError(
-            "프론트엔드 카드는 소스 브랜치에 빌드물이 없어 커밋 추적을 지원하지 않습니다."
+            "대시보드는 소스 브랜치에 빌드물이 없어 커밋 추적을 지원하지 않습니다."
         )
 
     new_repos = [

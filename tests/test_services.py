@@ -871,7 +871,7 @@ class TestDoInstallPlugin:
         }
         hass, _, github = self._make_plugin_install_setup(repos, store, latest_branch_only)
 
-        with pytest.raises(HomeAssistantError):
+        with pytest.raises(HomeAssistantError, match="대시보드"):
             await _do_install(hass, "apexcharts-card", "master")
 
         github.download_and_install_plugin.assert_not_called()
@@ -900,7 +900,7 @@ class TestDoInstallPlugin:
         }
         hass, _, github = self._make_plugin_install_setup(repos, store, latest_tag_only)
 
-        with pytest.raises(HomeAssistantError):
+        with pytest.raises(HomeAssistantError, match="대시보드"):
             await _do_install(hass, "apexcharts-card", "master")
 
         github.download_and_install_plugin.assert_not_called()
@@ -1023,5 +1023,5 @@ class TestDoSetUpdateModePlugin:
         coord.async_refresh = AsyncMock()
         hass, entry, _, _ = make_hass_for_services(repos, store, github, coord, coord.data)
 
-        with pytest.raises(HomeAssistantError):
+        with pytest.raises(HomeAssistantError, match="대시보드"):
             await _do_set_update_mode(hass, "apexcharts-card", "master", "commit")

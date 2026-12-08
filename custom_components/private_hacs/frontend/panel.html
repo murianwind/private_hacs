@@ -543,7 +543,7 @@
         <button class="btn btn-sm" id="repoTypeBtnIntegration" onclick="selectRepoType('integration')"
           style="flex:1">🧩 통합구성요소</button>
         <button class="btn btn-sm" id="repoTypeBtnPlugin" onclick="selectRepoType('plugin')"
-          style="flex:1">🎨 프론트엔드 카드</button>
+          style="flex:1">🎨 대시보드</button>
       </div>
       <div class="hint" id="repoTypeHint">일반 파이썬 통합구성요소(custom_components)입니다.</div>
     </div>
@@ -813,7 +813,7 @@ function groupHTML(componentId, branches) {
   const readmeLink = first.repo_url
     ? '<a href="javascript:void(0)" onclick="openReadmeModal(\'' + esc(first.repo_url) + '\',\'' + esc(first.name) + '\')" class="readme-link" title="README 보기">README</a>'
     : '';
-  const repoTypeLabel = first.repo_type === 'plugin' ? '프론트엔드 카드' : '통합구성요소';
+  const repoTypeLabel = first.repo_type === 'plugin' ? '대시보드' : '통합구성요소';
   const branchRows = branches.map(r => branchRowHTML(r)).join('');
 
   return '<div class="repo-group' + (hasAnyUpdate ? ' has-update' : '') + '">'
@@ -897,7 +897,7 @@ function branchRowHTML(r) {
   if (r.repo_type === 'plugin') {
     // 프론트엔드 카드는 커밋 추적을 지원하지 않으므로 전환 불가 안내만 표시
     updateModeBadge = '<span class="badge" style="background:rgba(3,169,244,.1);color:#0277bd;cursor:default" '
-      + 'title="프론트엔드 카드는 릴리즈 asset으로만 설치할 수 있어 커밋 추적을 지원하지 않습니다.">릴리즈</span>';
+      + 'title="대시보드는 릴리즈 asset으로만 설치할 수 있어 커밋 추적을 지원하지 않습니다.">릴리즈</span>';
   } else if (busy) {
     updateModeBadge = '<span class="badge" style="background:var(--surface3);color:var(--text-secondary)">'
       + (r.update_mode === 'commit' ? '커밋 추적' : '릴리즈') + '</span>';
@@ -1495,7 +1495,7 @@ function selectRepoType(type) {
   if (type === 'plugin') {
     btnI.style.cssText = 'flex:1;opacity:.4;background:transparent;color:var(--text-secondary);border:1px solid var(--border)';
     btnP.style.cssText = 'flex:1;opacity:1;background:#0277bd;color:#fff;border-color:#0277bd';
-    hint.textContent = 'Lovelace 프론트엔드 카드(.js)입니다. 빌드된 파일이 릴리즈 asset으로 '
+    hint.textContent = 'Lovelace 대시보드(.js)입니다. 빌드된 파일이 릴리즈 asset으로 '
       + '첨부된 경우에만 설치할 수 있어 커밋 추적은 지원하지 않습니다.';
     // 커밋 추적 선택지를 아예 숨기고 release로 고정
     $el('updateModeField').style.display = 'none';
