@@ -161,11 +161,10 @@
   .group-title:hover { color: var(--primary); text-decoration: underline; }
   .group-component-id {
     font-size: 12px; color: var(--text-secondary);
-    font-family: 'SFMono-Regular', Consolas, monospace;
     margin-top: 1px;
   }
-  /* 유형 라벨은 ID(monospace)와 달리 본문 글꼴로 표시 (한글 글꼴 불일치 방지) */
-  .group-type-label { font-family: inherit; }
+  /* monospace는 ID에만 적용: 뒤따르는 유형 라벨(한글)은 본문 글꼴로 표시 */
+  .group-component-code { font-family: 'SFMono-Regular', Consolas, monospace; }
 
   /* ── 브랜치 행: 그리드로 토글/정보/버튼 정렬 ──
      [토글] | [브랜치명 + 배지]
@@ -826,7 +825,7 @@ function groupHTML(componentId, branches) {
     + '<div class="group-title" ' + titleClick + '>' + esc(first.name) + '</div>'
     + readmeLink
     + '</div>'
-    + '<div class="group-component-id">' + esc(componentId) + ' ' + '<span class="group-type-label">' + repoTypeLabel + '</span></div>'
+    + '<div class="group-component-id"><span class="group-component-code">' + esc(componentId) + '</span> ' + repoTypeLabel + '</div>'
     + '</div>'
     + '</div>'
     + branchRows
