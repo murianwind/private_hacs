@@ -231,7 +231,7 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
             # 패널 UI 바깥에서 그대로 쓰기엔 바로 와닿지 않는다. 한글 표시용
             # 라벨을 별도로 노출해 바로 사용할 수 있게 한다.
             "repo_type_label": (
-                "프론트엔드 카드"
+                "대시보드"
                 if self._repo_data.get("repo_type", "integration") == "plugin"
                 else "통합구성요소"
             ),

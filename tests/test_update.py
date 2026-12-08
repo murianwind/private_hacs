@@ -328,7 +328,7 @@ class TestExtraStateAttributes:
         Given: 프론트엔드 카드(plugin) 저장소
         When:  extra_state_attributes 읽기
         Then:  repo_type="plugin"이 노출됨 (패널 UI가 커밋 추적 토글을 숨기는 데 사용)
-               repo_type_label="프론트엔드 카드"가 노출됨 (자동화/알림 등에서
+               repo_type_label="대시보드"가 노출됨 (자동화/알림 등에서
                repo_type 코드값을 직접 해석하지 않고 바로 쓸 수 있는 한글 표시용)
         """
         repo_cfg = make_repo_item(repo_type="plugin")
@@ -339,7 +339,7 @@ class TestExtraStateAttributes:
 
         attrs = entity.extra_state_attributes
         assert attrs["repo_type"] == "plugin"
-        assert attrs["repo_type_label"] == "프론트엔드 카드"
+        assert attrs["repo_type_label"] == "대시보드"
 
     def test_given_commit_branch__when_read__then_sha_included(self, hass):
         """
