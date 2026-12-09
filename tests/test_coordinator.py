@@ -703,6 +703,26 @@ class TestInvalidRefDuringPolling:
         assert second[key]["latest"] == first[key]["latest"]
 
 
+    @pytest.mark.asyncio
+    async def test_given_stored_malformed_repo__when_polled__then_no_request_and_no_exception(self, hass):
+        """
+        Given: 저장된 repo가 비정상 값('a/b?x') — 실제 GitHubClient 사용
+        When:  _async_update_data 실행
+        Then:  예외 없이 완료되고, GitHub 요청(토큰 전송)은 전혀 나가지 않는다
+        """
+        from unittest.mock import MagicMock
+        from custom_components.private_hacs.github import GitHubClient
+
+        session = MagicMock()
+        client = GitHubClient(token="t", session=session)
+        coord = _make_coord(hass, [make_repo_item(repo="a/b?x")], client)
+
+        data = await coord._async_update_data()
+
+        session.get.assert_not_called()
+        assert data[make_entry_key("private_hacs", "main")]["latest"] is None
+
+
 class TestRefresh:
 
     @pytest.mark.asyncio
