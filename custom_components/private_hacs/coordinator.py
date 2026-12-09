@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
@@ -28,9 +29,16 @@ UPDATE_MODE_RELEASE = "release"   # 릴리즈/태그 기준 (기본값)
 UPDATE_MODE_COMMIT  = "commit"    # 브랜치 HEAD 커밋 기준
 
 
+_V_PREFIX_RE = re.compile(r"^v(?=\d)")
+
+
 def _strip_v(v: str) -> str:
-    """버전 문자열에서 선행 'v'를 제거하여 정규화합니다. (예: v1.0 → 1.0)"""
-    return v.lstrip("v") if v else v
+    """버전 문자열에서 숫자 앞의 선행 'v' 하나를 제거하여 정규화합니다. (예: v1.0 → 1.0)
+
+    str.lstrip('v')는 'vv1'이나 'version'처럼 버전이 아닌 값까지 변형하고
+    'v'만 있는 값을 빈 문자열로 만들므로 쓰지 않는다.
+    """
+    return _V_PREFIX_RE.sub("", v, count=1) if v else v
 
 
 def make_entry_key(component_id: str, branch: str) -> str:

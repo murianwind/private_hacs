@@ -40,6 +40,30 @@ def test_strip_v__given_version_with_v_prefix__when_called__then_removes_prefix(
     assert _strip_v("") == ""
 
 
+@pytest.mark.parametrize("value,expected", [
+    ("vv1", "vv1"),          # 접두사는 하나만, 그리고 숫자 앞에서만
+    ("v", "v"),              # 'v'만 있는 값이 빈 문자열이 되면 안 된다
+    ("version", "version"),  # 숫자가 뒤따르지 않으면 건드리지 않는다
+    ("vNext", "vNext"),
+    ("v1", "1"),
+    ("v0.0.1-rc1", "0.0.1-rc1"),
+])
+def test_strip_v__given_non_version_like_values__when_called__then_only_single_v_before_digit_removed(
+    value, expected
+):
+    """
+    Given: 'vv1', 'v', 'version' 처럼 str.lstrip('v')가 잘못 변형하던 값
+    When:  _strip_v 호출
+    Then:  선행 'v' 하나가 숫자 앞에 있을 때만 제거한다
+    """
+    assert _strip_v(value) == expected
+
+
+def test_strip_v__given_none__when_called__then_returned_as_is():
+    """Given: None / When: _strip_v 호출 / Then: 그대로 반환 (기존 동작 유지)"""
+    assert _strip_v(None) is None
+
+
 # ══════════════════════════════════════════════════════════════════════
 # _compute_has_update — 인스턴스 없이 직접 테스트 (언바운드 호출)
 # ══════════════════════════════════════════════════════════════════════
@@ -70,6 +94,24 @@ class TestComputeHasUpdate:
         """
         latest = {"type": "release", "version": "v2.1.0"}
         assert _compute(latest, "2.0.0", None) is True
+
+    def test_given_installed_has_v_prefix_and_latest_does_not__when_computed__then_no_update(self):
+        """
+        Given: installed='v1.2.0', latest='1.2.0' (설치 쪽에만 v 접두사)
+        When:  _compute_has_update 호출
+        Then:  False (같은 버전)
+        """
+        latest = {"type": "release", "version": "1.2.0"}
+        assert _compute(latest, "v1.2.0", None) is False
+
+    def test_given_double_v_vs_single_v__when_computed__then_treated_as_different(self):
+        """
+        Given: installed='vv1', latest='v1' (lstrip('v')는 둘 다 '1'로 만들어 같다고 오판했음)
+        When:  _compute_has_update 호출
+        Then:  True (서로 다른 문자열이므로 업데이트로 판정)
+        """
+        latest = {"type": "release", "version": "v1"}
+        assert _compute(latest, "vv1", None) is True
 
     def test_given_release_type_with_v_prefix_mismatch__when_computed__then_normalizes_correctly(self):
         """
