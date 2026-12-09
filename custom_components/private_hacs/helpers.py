@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import quote
 
 import voluptuous as vol
 
@@ -24,6 +25,48 @@ def valid_component_id(value: Any) -> str:
             "component_id는 영문, 숫자, '_', '-'만 사용할 수 있습니다."
         )
     return value
+
+
+# GitHub "owner/name". '.', '..' 세그먼트는 URL 경로 해석을 바꾸므로 별도로 거부한다.
+_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+
+def is_valid_repo(value: Any) -> bool:
+    """URL 경로에 그대로 넣어도 안전한 'owner/name' 형식인지 확인한다."""
+    if not isinstance(value, str) or _REPO_RE.fullmatch(value) is None:
+        return False
+    return all(part not in (".", "..") for part in value.split("/"))
+
+
+def valid_repo(value: Any) -> str:
+    """서비스 스키마용 voluptuous 검증기."""
+    if not is_valid_repo(value):
+        raise vol.Invalid("repo는 'owner/name' 형식이어야 합니다.")
+    return value
+
+
+def _check_ref(ref: Any) -> str:
+    """git 참조명(브랜치/태그/SHA)으로 불가능한 값은 ValueError."""
+    if (
+        not isinstance(ref, str)
+        or not ref
+        or ".." in ref
+        or ref.startswith("/")
+        or ref.endswith("/")
+        or "//" in ref
+    ):
+        raise ValueError(f"잘못된 ref: {ref!r}")
+    return ref
+
+
+def ref_path(ref: Any) -> str:
+    """URL 경로 세그먼트용 인코딩. 'feature/x'처럼 '/'는 유지한다."""
+    return quote(_check_ref(ref), safe="/")
+
+
+def ref_query(ref: Any) -> str:
+    """URL 쿼리 값용 인코딩. '/'를 포함해 모두 인코딩한다."""
+    return quote(_check_ref(ref), safe="")
 
 
 def is_safe_asset_name(name: Any) -> bool:

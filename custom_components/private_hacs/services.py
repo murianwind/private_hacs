@@ -19,7 +19,12 @@ from .const import (
     REPO_TYPES,
 )
 from .coordinator import make_entry_key
-from .helpers import is_valid_component_id, normalize_repo_config, valid_component_id
+from .helpers import (
+    is_valid_component_id,
+    normalize_repo_config,
+    valid_component_id,
+    valid_repo,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,7 +55,7 @@ _SCHEMA_UNINSTALL = vol.Schema(
 _SCHEMA_EMPTY = vol.Schema({})
 _SCHEMA_ADD_REPO = vol.Schema(
     {
-        vol.Required("repo"): cv.string,
+        vol.Required("repo"): valid_repo,
         vol.Required("name"): cv.string,
         vol.Required("component_id"): valid_component_id,
         vol.Optional("branch", default="main"): cv.string,
@@ -85,10 +90,10 @@ _SCHEMA_CHANGE_BRANCH = vol.Schema(
         vol.Required("new_branch"): cv.string,
     }
 )
-_SCHEMA_GET_REPO_INFO = vol.Schema({vol.Required("repo"): cv.string})
+_SCHEMA_GET_REPO_INFO = vol.Schema({vol.Required("repo"): valid_repo})
 _SCHEMA_GET_README    = vol.Schema(
     {
-        vol.Required("repo"): cv.string,
+        vol.Required("repo"): valid_repo,
         vol.Optional("branch", default="main"): cv.string,
     }
 )
