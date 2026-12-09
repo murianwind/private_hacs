@@ -95,6 +95,24 @@ class TestComputeHasUpdate:
         latest = {"type": "release", "version": "v2.1.0"}
         assert _compute(latest, "2.0.0", None) is True
 
+    def test_given_installed_has_v_prefix_and_latest_does_not__when_computed__then_no_update(self):
+        """
+        Given: installed='v1.2.0', latest='1.2.0' (설치 쪽에만 v 접두사)
+        When:  _compute_has_update 호출
+        Then:  False (같은 버전)
+        """
+        latest = {"type": "release", "version": "1.2.0"}
+        assert _compute(latest, "v1.2.0", None) is False
+
+    def test_given_double_v_vs_single_v__when_computed__then_treated_as_different(self):
+        """
+        Given: installed='vv1', latest='v1' (lstrip('v')는 둘 다 '1'로 만들어 같다고 오판했음)
+        When:  _compute_has_update 호출
+        Then:  True (서로 다른 문자열이므로 업데이트로 판정)
+        """
+        latest = {"type": "release", "version": "v1"}
+        assert _compute(latest, "vv1", None) is True
+
     def test_given_release_type_with_v_prefix_mismatch__when_computed__then_normalizes_correctly(self):
         """
         Given: installed='3.0.7' vs latest='v3.0.7' (v 접두사 불일치)
