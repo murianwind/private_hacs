@@ -367,6 +367,23 @@ class TestGetTree:
         }
 
     @pytest.mark.asyncio
+    async def test_given_truncated_response__when_called__then_returns_none(self):
+        """
+        Given: GitHub가 tree 응답을 잘라서 반환 (truncated=True, 일부 파일 누락)
+        When:  get_tree 호출
+        Then:  None 반환 — 불완전한 목록을 완전한 것으로 취급하지 않는다
+        """
+        tree_response = {
+            "tree": [
+                {"path": "custom_components/private_hacs/__init__.py", "type": "blob", "sha": "blobsha1"},
+            ],
+            "truncated": True,
+        }
+        client = _make_client([(200, tree_response)])
+
+        assert await client.get_tree("Murianwind/private_hacs", "abc123") is None
+
+    @pytest.mark.asyncio
     async def test_given_api_error__when_called__then_returns_none(self):
         """
         Given: API 오류 (404 — ref 없음)
@@ -407,6 +424,37 @@ class TestVerifyInstalledSha:
 
     def _make_client_for_verify(self, tree_response):
         return _make_client([(200, tree_response)])
+
+    @pytest.mark.asyncio
+    async def test_given_truncated_tree_with_matching_listed_files__when_verified__then_returns_false(self):
+        """
+        Given: tree 응답이 잘렸고(truncated=True), 목록에 있는 파일은 로컬과 모두 일치
+               (누락된 파일은 검증할 수 없음)
+        When:  verify_installed_sha 호출
+        Then:  False — 검증하지 못한 채 '일치'로 확정하면 안 된다
+        """
+        content = b"# init\n"
+        tree_response = {
+            "tree": [
+                {
+                    "path": "custom_components/private_hacs/__init__.py",
+                    "type": "blob", "sha": GitHubClient._git_blob_sha(content),
+                },
+            ],
+            "truncated": True,
+        }
+        client = self._make_client_for_verify(tree_response)
+
+        with tempfile.TemporaryDirectory() as comp_dir:
+            with open(os.path.join(comp_dir, "__init__.py"), "wb") as f:
+                f.write(content)
+            hass = MagicMock()
+            hass.config.path = MagicMock(return_value=comp_dir)
+            hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *a: fn(*a))
+
+            assert await client.verify_installed_sha(
+                hass, "Murianwind/private_hacs", "private_hacs", "abc123"
+            ) is False
 
     @pytest.mark.asyncio
     async def test_given_local_files_match_remote_tree__when_verified__then_returns_true(self):
