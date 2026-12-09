@@ -18,6 +18,7 @@ from .const import (
     REPO_TYPE_PLUGIN,
 )
 from .github import GitHubClient
+from .helpers import component_path, is_valid_component_id
 from .store import RepositoryStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -89,7 +90,7 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             # has_icon: 통합구성요소의 brand/icon.png 관례. 프론트엔드
             # 카드(plugin)에는 해당 개념이 없으므로 디스크 조회를 생략한다.
             if component_id not in has_icon_cache:
-                if repo_type == REPO_TYPE_PLUGIN:
+                if repo_type == REPO_TYPE_PLUGIN or not is_valid_component_id(component_id):
                     has_icon_cache[component_id] = False
                 else:
                     icon_path = self.hass.config.path(
@@ -411,9 +412,14 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
         return None, "none"
 
     def _read_manifest_version_sync(self, component_id: str) -> str | None:
-        path = self.hass.config.path(
-            "custom_components", component_id, "manifest.json"
-        )
+        try:
+            path = os.path.join(
+                component_path(self.hass, "custom_components", component_id),
+                "manifest.json",
+            )
+        except ValueError as err:
+            _LOGGER.warning("manifest.json을 읽지 않습니다: %s", err)
+            return None
         if not os.path.isfile(path):
             return None
         try:
@@ -428,8 +434,12 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
     async def _check_installed(
         self, component_id: str, repo_type: str = REPO_TYPE_INTEGRATION
     ) -> bool:
-        if repo_type == REPO_TYPE_PLUGIN:
-            path = self.hass.config.path("www", "community", component_id)
-        else:
-            path = self.hass.config.path("custom_components", component_id)
+        try:
+            if repo_type == REPO_TYPE_PLUGIN:
+                path = component_path(self.hass, "www", "community", component_id)
+            else:
+                path = component_path(self.hass, "custom_components", component_id)
+        except ValueError as err:
+            _LOGGER.warning("설치 여부를 확인하지 않습니다: %s", err)
+            return False
         return await self.hass.async_add_executor_job(os.path.isdir, path)
