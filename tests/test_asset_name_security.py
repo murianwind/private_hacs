@@ -122,7 +122,7 @@ class TestDownloadAndInstallPlugin:
     @pytest.mark.asyncio
     async def test_given_safe_and_unsafe_assets__when_installed__then_only_safe_files_written(self):
         """
-        Given: 목록 조회 단계를 통과한 안전한 asset만 있음 (unsafe는 get_release_assets에서 제외)
+        Given: 릴리즈에 '../../x.js'(위험)와 'card.js'(안전)가 섞여 있음
         When:  download_and_install_plugin
         Then:  안전한 파일만 설치되고 반환 목록에도 그 파일만 들어 있다
         """
