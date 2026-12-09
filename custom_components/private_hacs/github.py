@@ -16,7 +16,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 
-from .helpers import component_path
+from .helpers import component_path, is_safe_asset_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -511,11 +511,18 @@ class GitHubClient:
             if resp.status != 200:
                 return []
             data = await resp.json()
-            return [
-                {"name": a["name"], "url": a["url"]}
-                for a in data.get("assets", [])
-                if isinstance(a, dict) and a.get("name", "").endswith(".js")
-            ]
+            assets = []
+            for a in data.get("assets", []):
+                if not isinstance(a, dict) or not str(a.get("name", "")).endswith(".js"):
+                    continue
+                # asset 이름은 외부 저장소가 정하므로 경로 탈출 이름은 제외한다
+                if not is_safe_asset_name(a["name"]):
+                    _LOGGER.warning(
+                        "%s@%s: 안전하지 않은 asset 이름을 건너뜁니다: %r", repo, tag, a["name"]
+                    )
+                    continue
+                assets.append({"name": a["name"], "url": a["url"]})
+            return assets
 
     async def download_and_install_plugin(
         self, hass: HomeAssistant, repo: str, component_id: str, ref: str
@@ -565,6 +572,14 @@ class GitHubClient:
         이전 릴리즈가 남긴 파일이 dest_dir에 그대로 남아 새 파일과 함께
         로드될 수 있으므로, 기존 디렉토리를 비우고 이번 릴리즈의 파일만 남긴다.
         """
+        # 기존 설치본을 지우기 전에 모든 이름을 검증한다 (2차 방어)
+        names = [name for name, _content in files]
+        for name in names:
+            if not is_safe_asset_name(name):
+                raise ValueError(f"안전하지 않은 asset 이름: {name!r}")
+        if len(set(names)) != len(names):
+            raise ValueError(f"중복된 asset 이름: {sorted(names)!r}")
+
         if os.path.isdir(dest_dir):
             shutil.rmtree(dest_dir)
         os.makedirs(dest_dir, exist_ok=True)
