@@ -117,7 +117,9 @@ class GitHubClient:
                 # 일부 파일이 누락된 목록으로 verify_installed_sha가 '일치'를 확정하지
                 # 않도록, 불완전한 응답은 조회 실패(None)로 취급한다.
                 _LOGGER.warning(
-                    "get_tree %s@%s: 응답이 잘려(truncated) 전체 파일 목록을 얻지 못했습니다",
+                    "get_tree %s@%s: 응답이 잘려(truncated) 전체 파일 목록을 얻지 못해 "
+                    "설치된 파일을 검증할 수 없습니다. 재설치하면 설치 기록으로 "
+                    "커밋 SHA가 확정됩니다.",
                     repo, ref,
                 )
                 return None

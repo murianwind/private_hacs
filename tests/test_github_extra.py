@@ -384,6 +384,35 @@ class TestGetTree:
         assert await client.get_tree("Murianwind/private_hacs", "abc123") is None
 
     @pytest.mark.asyncio
+    async def test_given_truncated_response__when_called__then_warning_explains_how_to_resolve(self, caplog):
+        """
+        Given: 잘린 tree 응답
+        When:  get_tree 호출
+        Then:  경고 로그에 검증 불가 사유와 조치(재설치로 SHA 확정)가 안내된다
+        """
+        import logging
+        client = _make_client([(200, {"tree": [], "truncated": True})])
+
+        with caplog.at_level(logging.WARNING):
+            await client.get_tree("Murianwind/private_hacs", "abc123")
+
+        assert any("재설치" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_given_response_without_truncated_key__when_called__then_returns_tree(self):
+        """
+        Given: 'truncated' 키가 없는 정상 응답
+        When:  get_tree 호출
+        Then:  기존처럼 {경로: blob_sha} 반환 (키 부재를 잘림으로 오인하지 않는다)
+        """
+        tree_response = {
+            "tree": [{"path": "a.py", "type": "blob", "sha": "s1"}],
+        }
+        client = _make_client([(200, tree_response)])
+
+        assert await client.get_tree("Murianwind/private_hacs", "abc123") == {"a.py": "s1"}
+
+    @pytest.mark.asyncio
     async def test_given_api_error__when_called__then_returns_none(self):
         """
         Given: API 오류 (404 — ref 없음)
