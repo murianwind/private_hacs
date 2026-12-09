@@ -122,6 +122,14 @@ class GitHubClient:
         반환하여, 호출 측이 "알 수 없음" 상태를 유지하고 업데이트로 표시하게
         합니다. 즉, 모호할 때는 항상 "업데이트 필요"로 안전하게 처리합니다.
         """
+        # 저장된 옵션에 잘못된 component_id가 남아 있어도 폴링이 중단되지 않도록
+        # 네트워크 요청 전에 "검증 불가(False)"로 처리한다.
+        try:
+            local_dir = component_path(hass, "custom_components", component_id)
+        except ValueError as err:
+            _LOGGER.warning("SHA 검증을 건너뜁니다: %s", err)
+            return False
+
         remote_tree = await self.get_tree(repo, head_sha)
         if remote_tree is None:
             return False
@@ -134,8 +142,6 @@ class GitHubClient:
         }
         if not remote_files:
             return False
-
-        local_dir = component_path(hass, "custom_components", component_id)
 
         def _read_and_hash_all() -> dict[str, str] | None:
             local_hashes: dict[str, str] = {}

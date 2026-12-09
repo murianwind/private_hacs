@@ -167,3 +167,64 @@ class TestGitHubFileOperations:
             await client.download_and_install(hass, "o/r", "../..", "main")
 
         hass.async_add_executor_job.assert_not_called()
+
+
+class TestLegacyInvalidIdIsHandledGracefully:
+    """이미 저장된 옵션에 잘못된 ID가 남아 있어도 폴링/조회가 예외로 중단되지 않는다."""
+
+    @pytest.mark.asyncio
+    async def test_given_traversal_id__when_verify_installed_sha__then_false_without_network(self):
+        """
+        Given: component_id='..'
+        When:  verify_installed_sha
+        Then:  False, 원격 tree 조회(네트워크)는 하지 않는다
+        """
+        client = GitHubClient(token="t", session=MagicMock())
+        client.get_tree = AsyncMock()
+        hass = MagicMock()
+
+        assert await client.verify_installed_sha(hass, "o/r", "..", "abc") is False
+        client.get_tree.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_given_traversal_id__when_download_plugin__then_rejected_before_asset_lookup(self):
+        """
+        Given: component_id='..'
+        When:  download_and_install_plugin
+        Then:  ValueError, get_release_assets는 호출되지 않는다
+        """
+        client = GitHubClient(token="t", session=MagicMock())
+        client.get_release_assets = AsyncMock()
+        hass = MagicMock()
+        hass.async_add_executor_job = AsyncMock()
+
+        with pytest.raises(ValueError):
+            await client.download_and_install_plugin(hass, "o/r", "..", "v1")
+
+        client.get_release_assets.assert_not_called()
+        hass.async_add_executor_job.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("repo_type", ["integration", "plugin"])
+    async def test_given_traversal_id__when_check_installed__then_false(self, repo_type):
+        """Given: 잘못된 ID / When: _check_installed / Then: 예외 없이 미설치(False)"""
+        from custom_components.private_hacs.coordinator import PrivateHacsCoordinator
+
+        coord = MagicMock()
+        coord.hass = MagicMock()
+        coord.hass.async_add_executor_job = AsyncMock()
+
+        result = await PrivateHacsCoordinator._check_installed(coord, "..", repo_type)
+
+        assert result is False
+        coord.hass.async_add_executor_job.assert_not_called()
+
+    def test_given_traversal_id__when_read_manifest_version__then_none(self):
+        """Given: 잘못된 ID / When: manifest 버전 조회 / Then: None (파일 접근 없음)"""
+        from custom_components.private_hacs.coordinator import PrivateHacsCoordinator
+
+        coord = MagicMock()
+        coord.hass = MagicMock()
+
+        assert PrivateHacsCoordinator._read_manifest_version_sync(coord, "../..") is None
+        coord.hass.config.path.assert_not_called()
