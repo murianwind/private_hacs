@@ -106,6 +106,7 @@ class GitHubClient:
         """
         ref(브랜치/커밋)의 전체 파일 트리를 {경로: blob_sha} 형태로 반환합니다.
         Git Trees API(recursive=1) 한 번으로 전체 구조를 가져옵니다.
+        조회 실패이거나 응답이 잘린(truncated) 경우에는 None을 반환합니다.
         """
         url = f"{_GITHUB_API}/repos/{_repo(repo)}/git/trees/{ref_path(ref)}?recursive=1"
         async with self._session.get(url, headers=self._headers()) as resp:
@@ -113,7 +114,15 @@ class GitHubClient:
                 return None
             data = await resp.json()
             if data.get("truncated"):
-                _LOGGER.debug("get_tree %s@%s: 응답이 잘렸습니다(파일 too many)", repo, ref)
+                # 일부 파일이 누락된 목록으로 verify_installed_sha가 '일치'를 확정하지
+                # 않도록, 불완전한 응답은 조회 실패(None)로 취급한다.
+                _LOGGER.warning(
+                    "get_tree %s@%s: 응답이 잘려(truncated) 전체 파일 목록을 얻지 못해 "
+                    "설치된 파일을 검증할 수 없습니다. 재설치하면 설치 기록으로 "
+                    "커밋 SHA가 확정됩니다.",
+                    repo, ref,
+                )
+                return None
             return {
                 item["path"]: item["sha"]
                 for item in data.get("tree", [])
