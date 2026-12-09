@@ -16,6 +16,8 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 
+from .helpers import component_path
+
 _LOGGER = logging.getLogger(__name__)
 
 _GITHUB_API = "https://api.github.com"
@@ -120,6 +122,14 @@ class GitHubClient:
         반환하여, 호출 측이 "알 수 없음" 상태를 유지하고 업데이트로 표시하게
         합니다. 즉, 모호할 때는 항상 "업데이트 필요"로 안전하게 처리합니다.
         """
+        # 저장된 옵션에 잘못된 component_id가 남아 있어도 폴링이 중단되지 않도록
+        # 네트워크 요청 전에 "검증 불가(False)"로 처리한다.
+        try:
+            local_dir = component_path(hass, "custom_components", component_id)
+        except ValueError as err:
+            _LOGGER.warning("SHA 검증을 건너뜁니다: %s", err)
+            return False
+
         remote_tree = await self.get_tree(repo, head_sha)
         if remote_tree is None:
             return False
@@ -132,8 +142,6 @@ class GitHubClient:
         }
         if not remote_files:
             return False
-
-        local_dir = hass.config.path("custom_components", component_id)
 
         def _read_and_hash_all() -> dict[str, str] | None:
             local_hashes: dict[str, str] = {}
@@ -403,9 +411,10 @@ class GitHubClient:
         Tries /archive/refs/heads/<ref>.zip first (branch),
         then /archive/refs/tags/<ref>.zip (tag/release).
         """
+        # 잘못된 component_id는 네트워크 요청 전에 거부한다
+        dest_dir = component_path(hass, "custom_components", component_id)
         content = await self._download_archive(repo, ref)
 
-        dest_dir = hass.config.path("custom_components", component_id)
         await hass.async_add_executor_job(
             self._extract_component, content, component_id, dest_dir
         )
@@ -460,7 +469,7 @@ class GitHubClient:
 
     async def uninstall(self, hass: HomeAssistant, component_id: str) -> None:
         """Remove custom_components/<component_id>/ from HA config (blocking-safe)."""
-        dest_dir = hass.config.path("custom_components", component_id)
+        dest_dir = component_path(hass, "custom_components", component_id)
         await hass.async_add_executor_job(self._remove_dir, dest_dir)
 
     @staticmethod
@@ -519,6 +528,9 @@ class GitHubClient:
 
         반환값: 저장된 파일명 목록 (Lovelace 리소스 자동 등록에 사용).
         """
+        # 잘못된 component_id는 네트워크 요청 전에 거부한다
+        dest_dir = component_path(hass, "www", "community", component_id)
+
         assets = await self.get_release_assets(repo, ref)
         if not assets:
             raise RuntimeError(
@@ -542,7 +554,6 @@ class GitHubClient:
                     )
                 downloaded.append((asset["name"], await resp.read()))
 
-        dest_dir = hass.config.path("www", "community", component_id)
         await hass.async_add_executor_job(self._write_plugin_files, downloaded, dest_dir)
         return [name for name, _content in downloaded]
 
@@ -563,7 +574,7 @@ class GitHubClient:
 
     async def uninstall_plugin(self, hass: HomeAssistant, component_id: str) -> None:
         """www/community/<component_id>/ 삭제 (blocking-safe)."""
-        dest_dir = hass.config.path("www", "community", component_id)
+        dest_dir = component_path(hass, "www", "community", component_id)
         await hass.async_add_executor_job(self._remove_dir, dest_dir)
 
     # ------------------------------------------------------------------

@@ -1,6 +1,44 @@
 """Shared helper utilities for Private HACS."""
 from __future__ import annotations
 
+import re
+from typing import Any
+
+import voluptuous as vol
+
+# component_id는 custom_components/{id}/, www/community/{id}/ 경로에 그대로 쓰여
+# rmtree/copytree의 대상이 된다. 통합구성요소 도메인(snake_case)과 카드 저장소
+# 이름(apexcharts-card 등)만 허용하고, '.', '/', '\\' 는 구조적으로 배제한다.
+_COMPONENT_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def is_valid_component_id(value: Any) -> bool:
+    """경로 구성요소로 안전한 component_id인지 확인한다."""
+    return isinstance(value, str) and _COMPONENT_ID_RE.fullmatch(value) is not None
+
+
+def valid_component_id(value: Any) -> str:
+    """서비스 스키마용 voluptuous 검증기."""
+    if not is_valid_component_id(value):
+        raise vol.Invalid(
+            "component_id는 영문, 숫자, '_', '-'만 사용할 수 있습니다."
+        )
+    return value
+
+
+def component_path(hass: Any, *parts: str) -> str:
+    """hass.config.path(*parts)를 반환하되 마지막 요소(component_id)를 먼저 검증한다.
+
+    예: component_path(hass, "custom_components", component_id)
+    잘못된 ID면 경로를 만들기 전에 ValueError를 던져, 호출 측의
+    rmtree/copytree가 설정 디렉터리 밖을 건드리지 않게 한다.
+    """
+    component_id = parts[-1]
+    if not is_valid_component_id(component_id):
+        raise ValueError(f"잘못된 component_id: {component_id!r}")
+    return hass.config.path(*parts)
+
+
 
 def normalize_repo_config(repos: list[dict]) -> list[dict]:
     """

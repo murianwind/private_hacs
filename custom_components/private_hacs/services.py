@@ -19,7 +19,7 @@ from .const import (
     REPO_TYPES,
 )
 from .coordinator import make_entry_key
-from .helpers import normalize_repo_config
+from .helpers import is_valid_component_id, normalize_repo_config, valid_component_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,14 +37,14 @@ _GET_RELEASES  = "get_releases"
 
 _SCHEMA_INSTALL = vol.Schema(
     {
-        vol.Required("component_id"): cv.string,
+        vol.Required("component_id"): valid_component_id,
         vol.Required("branch"): cv.string,
         vol.Optional("ref"): cv.string,
     }
 )
 _SCHEMA_UNINSTALL = vol.Schema(
     {
-        vol.Required("component_id"): cv.string,
+        vol.Required("component_id"): valid_component_id,
     }
 )
 _SCHEMA_EMPTY = vol.Schema({})
@@ -52,7 +52,7 @@ _SCHEMA_ADD_REPO = vol.Schema(
     {
         vol.Required("repo"): cv.string,
         vol.Required("name"): cv.string,
-        vol.Required("component_id"): cv.string,
+        vol.Required("component_id"): valid_component_id,
         vol.Optional("branch", default="main"): cv.string,
         vol.Optional("update_mode", default="release"): vol.In(["release", "commit"]),
         vol.Optional("repo_type", default=REPO_TYPE_INTEGRATION): vol.In(REPO_TYPES),
@@ -60,27 +60,27 @@ _SCHEMA_ADD_REPO = vol.Schema(
 )
 _SCHEMA_REMOVE_REPO = vol.Schema(
     {
-        vol.Required("component_id"): cv.string,
+        vol.Required("component_id"): valid_component_id,
         vol.Required("branch"): cv.string,
     }
 )
 _SCHEMA_TOGGLE_BRANCH = vol.Schema(
     {
-        vol.Required("component_id"): cv.string,
+        vol.Required("component_id"): valid_component_id,
         vol.Required("branch"): cv.string,
         vol.Required("active"): cv.boolean,
     }
 )
 _SCHEMA_SET_UPDATE_MODE = vol.Schema(
     {
-        vol.Required("component_id"): cv.string,
+        vol.Required("component_id"): valid_component_id,
         vol.Required("branch"): cv.string,
         vol.Required("update_mode"): vol.In(["release", "commit"]),
     }
 )
 _SCHEMA_CHANGE_BRANCH = vol.Schema(
     {
-        vol.Required("component_id"): cv.string,
+        vol.Required("component_id"): valid_component_id,
         vol.Required("branch"): cv.string,
         vol.Required("new_branch"): cv.string,
     }
@@ -94,7 +94,7 @@ _SCHEMA_GET_README    = vol.Schema(
 )
 _SCHEMA_GET_RELEASES = vol.Schema(
     {
-        vol.Required("component_id"): cv.string,
+        vol.Required("component_id"): valid_component_id,
         vol.Required("branch"): cv.string,
     }
 )
@@ -485,6 +485,13 @@ async def _do_add_repo(
     update_mode: str = "release",
     repo_type: str = REPO_TYPE_INTEGRATION,
 ) -> None:
+    # 서비스 스키마를 거치지 않는 호출에 대비한 2차 방어
+    if not is_valid_component_id(component_id):
+        raise HomeAssistantError(
+            f"잘못된 component_id입니다: {component_id!r} "
+            "(영문, 숫자, '_', '-'만 사용할 수 있습니다)"
+        )
+
     # 프론트엔드 카드(plugin)는 소스 브랜치에 빌드물이 없는 경우가 많아
     # 커밋 추적을 지원하지 않는다. 호출 측(UI, 서비스 호출 등)이 실수로
     # commit을 넘기더라도 항상 release로 강제한다.
