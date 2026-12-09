@@ -385,3 +385,49 @@ class TestReviewFollowUps:
 
         assert _read(os.path.join(dest, "old.py")) == "old"
         assert os.listdir(parent) == ["x"]
+
+    def test_given_restore_rename_also_fails__when_replace__then_backup_kept_and_logged(self, base, caplog):
+        """
+        Given: 기존 설치본
+        When:  최종 rename과 백업 복구 rename이 모두 실패
+        Then:  예외가 전파되고, 백업은 보존되며 스테이징은 제거되고, 백업 위치가 로그에 남는다
+        """
+        import logging
+
+        parent = os.path.join(base, "custom_components")
+        dest = os.path.join(parent, "x")
+        _make_existing(dest, {"old.py": "old"})
+        real_rename = os.rename
+
+        def failing(src, dst, *a, **kw):
+            if dst == dest:  # 최종 교체와 복구 모두 실패
+                raise OSError("rename failed")
+            return real_rename(src, dst, *a, **kw)
+
+        with caplog.at_level(logging.ERROR):
+            with patch("os.rename", failing):
+                with pytest.raises(OSError):
+                    GitHubClient._replace_dir(dest, lambda staging: None)
+
+        remaining = os.listdir(parent)
+        backups = [n for n in remaining if n.startswith(".x.old-")]
+        assert len(backups) == 1 and len(remaining) == 1  # 백업만 남고 스테이징은 제거
+        assert backups[0] in caplog.text  # 복구 실패한 백업 위치가 로그에 있다
+
+    def test_given_dest_missing_and_old_backup__when_install__then_succeeds_and_next_cleans(self, base):
+        """
+        Given: dest가 없고 1시간 넘은 백업만 있음
+        When:  새로 설치 → 이어서 한 번 더 설치
+        Then:  첫 설치는 성공하고 백업은 보존, 다음 설치에서 정리된다
+        """
+        parent = os.path.join(base, "custom_components")
+        dest = os.path.join(parent, "x")
+        os.makedirs(parent)
+        backup = os.path.join(parent, f".x.old-{int(time.time() - 7200)}-abc")
+        os.makedirs(backup)
+
+        GitHubClient._replace_dir(dest, lambda staging: None)
+        assert sorted(os.listdir(parent)) == [os.path.basename(backup), "x"]
+
+        GitHubClient._replace_dir(dest, lambda staging: None)
+        assert os.listdir(parent) == ["x"]

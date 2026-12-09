@@ -537,7 +537,17 @@ class GitHubClient:
                 os.rename(staging, dest_dir)
             except BaseException:  # CancelledError/KeyboardInterrupt에도 복구한다
                 if backup is not None:
-                    os.rename(backup, dest_dir)
+                    try:
+                        os.rename(backup, dest_dir)
+                    except OSError:
+                        # 복구도 실패하면 백업이 유일한 이전 설치본이므로 위치를 남긴다
+                        # (정리 루프는 dest가 없을 때 백업을 지우지 않는다).
+                        _LOGGER.error(
+                            "설치 교체와 복구에 모두 실패했습니다. 이전 설치본이 %s 에 보존되어 있습니다.",
+                            backup,
+                        )
+                        backup = None
+                        raise
                     backup = None
                 raise
         finally:
