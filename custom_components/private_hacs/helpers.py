@@ -26,6 +26,17 @@ def valid_component_id(value: Any) -> str:
     return value
 
 
+def is_safe_asset_name(name: Any) -> bool:
+    """릴리즈 asset 이름이 dest_dir 바로 아래 .js 파일명으로 안전한지 확인한다.
+
+    asset 이름은 외부 저장소가 정하는 값이므로 경로 구분자, 상위 참조,
+    널 문자가 들어 있으면 거부한다.
+    """
+    if not isinstance(name, str) or not name.endswith(".js") or name == ".js":
+        return False
+    return not any(c in name for c in ("/", "\\", "\x00")) and name not in (".", "..")
+
+
 def component_path(hass: Any, *parts: str) -> str:
     """hass.config.path(*parts)를 반환하되 마지막 요소(component_id)를 먼저 검증한다.
 
