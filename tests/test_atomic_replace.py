@@ -195,10 +195,10 @@ class TestReplaceDir:
         parent = os.path.join(base, "custom_components")
         dest = os.path.join(parent, "x")
         _make_existing(dest, {"old.py": "old"})
-        for name in (".x.new-stale", ".x.old-stale", ".y.new-other"):
-            os.makedirs(os.path.join(parent, name))
         long_ago = time.time() - 2 * 3600
-        for name in (".x.new-stale", ".x.old-stale", ".y.new-other"):
+        stale_backup = f".x.old-{int(long_ago)}-abc"
+        for name in (".x.new-stale", stale_backup, ".y.new-other"):
+            os.makedirs(os.path.join(parent, name))
             os.utime(os.path.join(parent, name), (long_ago, long_ago))
 
         GitHubClient._replace_dir(dest, lambda staging: None)
@@ -270,6 +270,118 @@ class TestReplaceDir:
 
         with pytest.raises(RuntimeError):
             GitHubClient._replace_dir(dest, populate)
+
+        assert _read(os.path.join(dest, "old.py")) == "old"
+        assert os.listdir(parent) == ["x"]
+
+
+class TestReviewFollowUps:
+    def test_given_old_install_renamed_to_backup__when_other_cleanup_runs__then_backup_kept(self, base):
+        """
+        Given: 30일 전에 만든 설치본 (rename은 mtime을 바꾸지 않는다)
+        When:  dest → 백업 이동 직후 다른 설치의 정리 루프가 실행됨 (동시 설치)
+        Then:  진행 중인 백업은 지워지지 않는다 (롤백 대상 보존)
+        """
+        parent = os.path.join(base, "custom_components")
+        dest = os.path.join(parent, "x")
+        _make_existing(dest, {"old.py": "old"})
+        month_ago = time.time() - 30 * 86400
+        os.utime(dest, (month_ago, month_ago))
+        real_rename = os.rename
+        seen = {}
+
+        def rename_then_cleanup(src, dst, *a, **kw):
+            real_rename(src, dst, *a, **kw)
+            if src == dest:  # 방금 백업이 만들어졌다 → 다른 설치가 정리 실행
+                GitHubClient._cleanup_stale(parent, "x")
+                seen["backup_exists"] = any(
+                    n.startswith(".x.old-") for n in os.listdir(parent)
+                )
+
+        with patch("os.rename", rename_then_cleanup):
+            GitHubClient._replace_dir(dest, lambda staging: None)
+
+        assert seen["backup_exists"] is True
+
+    def test_given_dest_missing_and_old_backup__when_cleanup__then_backup_kept(self, base):
+        """
+        Given: dest가 없고 오래된 백업만 남음 (백업 후 프로세스가 죽은 상태)
+        When:  정리 루프
+        Then:  유일한 복구본인 백업을 지우지 않는다
+        """
+        parent = os.path.join(base, "custom_components")
+        os.makedirs(parent)
+        backup = os.path.join(parent, f".x.old-{int(time.time() - 7200)}-abc")
+        os.makedirs(backup)
+
+        GitHubClient._cleanup_stale(parent, "x")
+
+        assert os.path.isdir(backup)
+
+    def test_given_stale_entry_vanishes_during_cleanup__when_replace__then_install_succeeds(self, base):
+        """
+        Given: listdir 이후 정리 대상이 사라짐 (다른 설치가 지움)
+        When:  _replace_dir
+        Then:  FileNotFoundError 없이 설치가 완료된다 (정리는 best-effort)
+        """
+        parent = os.path.join(base, "custom_components")
+        dest = os.path.join(parent, "x")
+        _make_existing(dest, {"old.py": "old"})
+        os.makedirs(os.path.join(parent, ".x.new-gone"))
+
+        def vanished(path):
+            raise FileNotFoundError(path)
+
+        with patch("os.path.getmtime", vanished):
+            GitHubClient._replace_dir(dest, lambda staging: None)
+
+        assert os.path.isdir(dest)
+        assert os.path.isdir(os.path.join(parent, ".x.new-gone"))  # 건너뛰었을 뿐 설치는 성공
+
+    def test_given_interrupt_during_final_rename__when_replace__then_backup_restored(self, base):
+        """
+        Given: 기존 설치본
+        When:  스테이징 → dest 이동 중 KeyboardInterrupt/CancelledError(BaseException)
+        Then:  백업이 dest로 복구된다
+        """
+        parent = os.path.join(base, "custom_components")
+        dest = os.path.join(parent, "x")
+        _make_existing(dest, {"old.py": "old"})
+        real_rename = os.rename
+        failed = {"done": False}
+
+        def interrupted(src, dst, *a, **kw):
+            if dst == dest and not failed["done"]:
+                failed["done"] = True
+                raise KeyboardInterrupt()
+            return real_rename(src, dst, *a, **kw)
+
+        with patch("os.rename", interrupted):
+            with pytest.raises(KeyboardInterrupt):
+                GitHubClient._replace_dir(dest, lambda staging: None)
+
+        assert _read(os.path.join(dest, "old.py")) == "old"
+        assert os.listdir(parent) == ["x"]
+
+    def test_given_backup_rename_fails__when_replace__then_old_kept_and_staging_removed(self, base):
+        """
+        Given: 기존 설치본
+        When:  dest → 백업 이름 변경이 실패
+        Then:  예외가 전파되고 기존본 유지, 스테이징 제거
+        """
+        parent = os.path.join(base, "custom_components")
+        dest = os.path.join(parent, "x")
+        _make_existing(dest, {"old.py": "old"})
+        real_rename = os.rename
+
+        def failing(src, dst, *a, **kw):
+            if src == dest:
+                raise OSError("busy")
+            return real_rename(src, dst, *a, **kw)
+
+        with patch("os.rename", failing):
+            with pytest.raises(OSError):
+                GitHubClient._replace_dir(dest, lambda staging: None)
 
         assert _read(os.path.join(dest, "old.py")) == "old"
         assert os.listdir(parent) == ["x"]

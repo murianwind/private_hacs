@@ -509,7 +509,7 @@ class GitHubClient:
            populate로 새 내용을 먼저 완성한다. 여기서 실패하면 기존 설치본은
            그대로다.
         2. 기존 dest_dir을 백업 이름으로 옮기고 스테이징을 dest_dir로 옮긴다.
-           이 교체가 실패하면 백업을 되돌린다.
+           이 교체가 실패하면(취소·인터럽트 포함) 백업을 되돌린다.
         3. 성공하면 백업을 지운다.
 
         스테이징/백업 이름에는 '.'를 넣어 HA가 통합구성요소 후보로 스캔하지
@@ -519,16 +519,7 @@ class GitHubClient:
         parent, base = os.path.split(dest_dir)
         os.makedirs(parent, exist_ok=True)
 
-        # 이전 설치가 비정상 종료되어 남은 스테이징/백업을 정리한다.
-        # 진행 중인 다른 설치를 지우지 않도록 오래된 것만 대상으로 한다.
-        stale_prefixes = (f".{base}.new-", f".{base}.old-")
-        for entry in os.listdir(parent):
-            path = os.path.join(parent, entry)
-            if (
-                entry.startswith(stale_prefixes)
-                and time.time() - os.path.getmtime(path) > _STALE_STAGING_SECONDS
-            ):
-                GitHubClient._remove_path(path)
+        GitHubClient._cleanup_stale(parent, base)
 
         staging = tempfile.mkdtemp(prefix=f".{base}.new-", dir=parent)
         os.chmod(staging, 0o755)  # mkdtemp의 기본 0700 대신 일반 디렉터리 권한
@@ -536,11 +527,15 @@ class GitHubClient:
         try:
             populate(staging)
             if os.path.lexists(dest_dir):
-                backup = os.path.join(parent, f".{base}.old-{uuid.uuid4().hex}")
+                # 생성 시각을 이름에 넣는다 (rename은 디렉터리 mtime을 바꾸지 않으므로
+                # mtime으로는 백업이 만들어진 시점을 알 수 없다).
+                backup = os.path.join(
+                    parent, f".{base}.old-{int(time.time())}-{uuid.uuid4().hex}"
+                )
                 os.rename(dest_dir, backup)
             try:
                 os.rename(staging, dest_dir)
-            except Exception:
+            except BaseException:  # CancelledError/KeyboardInterrupt에도 복구한다
                 if backup is not None:
                     os.rename(backup, dest_dir)
                     backup = None
@@ -549,6 +544,38 @@ class GitHubClient:
             GitHubClient._remove_path(staging)  # 교체에 성공했다면 이미 없다
         if backup is not None:
             GitHubClient._remove_path(backup)
+
+    @staticmethod
+    def _cleanup_stale(parent: str, base: str) -> None:
+        """이전 설치가 비정상 종료되어 남은 스테이징/백업을 정리한다 (best-effort).
+
+        진행 중인 다른 설치를 지우지 않도록 오래된 것만 대상으로 한다.
+        - 스테이징(.<base>.new-*): 디렉터리 mtime 기준
+        - 백업(.<base>.old-<생성시각>-*): 이름에 든 생성 시각 기준. dest가 없으면
+          유일한 복구본일 수 있으므로 지우지 않는다.
+        정리 실패(경쟁 조건 포함)는 설치를 막지 않는다.
+        """
+        now = time.time()
+        dest_exists = os.path.lexists(os.path.join(parent, base))
+        new_prefix = f".{base}.new-"
+        old_prefix = f".{base}.old-"
+        try:
+            entries = os.listdir(parent)
+        except OSError:
+            return
+        for entry in entries:
+            path = os.path.join(parent, entry)
+            try:
+                if entry.startswith(new_prefix):
+                    created = os.path.getmtime(path)
+                elif entry.startswith(old_prefix) and dest_exists:
+                    created = float(entry[len(old_prefix):].split("-", 1)[0])
+                else:
+                    continue
+                if now - created > _STALE_STAGING_SECONDS:
+                    GitHubClient._remove_path(path)
+            except (OSError, ValueError):
+                continue
 
     @staticmethod
     def _remove_path(path: str) -> None:
