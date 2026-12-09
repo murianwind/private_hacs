@@ -8,7 +8,10 @@ import logging
 import os
 import shutil
 import tempfile
+import time
+import uuid
 import zipfile
+from collections.abc import Callable
 from urllib.parse import quote
 
 import aiohttp
@@ -28,6 +31,9 @@ from .helpers import (
 _LOGGER = logging.getLogger(__name__)
 
 _GITHUB_API = "https://api.github.com"
+
+# 비정상 종료로 남은 설치 스테이징/백업 디렉터리를 정리하는 기준(초)
+_STALE_STAGING_SECONDS = 3600
 
 
 def _repo(repo: str) -> str:
@@ -488,9 +494,106 @@ class GitHubClient:
                     f"custom_components/{component_id}/ not found in archive"
                 )
 
-            if os.path.exists(dest_dir):
-                shutil.rmtree(dest_dir)
-            shutil.copytree(source_dir, dest_dir)
+            # 기존 설치본을 먼저 지우지 않고, 새 내용을 임시 디렉터리에 완성한 뒤
+            # 교체한다 (복사 도중 실패해도 동작하던 설치본이 남는다).
+            GitHubClient._replace_dir(
+                dest_dir,
+                lambda staging: shutil.copytree(source_dir, staging, dirs_exist_ok=True),
+            )
+
+    @staticmethod
+    def _replace_dir(dest_dir: str, populate: Callable[[str], None]) -> None:
+        """dest_dir을 populate가 채운 새 내용으로 교체합니다 (blocking).
+
+        1. dest_dir와 같은 파일시스템(부모 디렉터리)의 숨김 스테이징 디렉터리에
+           populate로 새 내용을 먼저 완성한다. 여기서 실패하면 기존 설치본은
+           그대로다.
+        2. 기존 dest_dir을 백업 이름으로 옮기고 스테이징을 dest_dir로 옮긴다.
+           이 교체가 실패하면(취소·인터럽트 포함) 백업을 되돌린다.
+        3. 성공하면 백업을 지운다.
+
+        스테이징/백업 이름에는 '.'를 넣어 HA가 통합구성요소 후보로 스캔하지
+        않게 한다(pkgutil은 이름에 '.'가 있는 디렉터리를 건너뛴다).
+        """
+        dest_dir = os.path.normpath(dest_dir)
+        parent, base = os.path.split(dest_dir)
+        os.makedirs(parent, exist_ok=True)
+
+        GitHubClient._cleanup_stale(parent, base)
+
+        staging = tempfile.mkdtemp(prefix=f".{base}.new-", dir=parent)
+        os.chmod(staging, 0o755)  # mkdtemp의 기본 0700 대신 일반 디렉터리 권한
+        backup: str | None = None
+        try:
+            populate(staging)
+            if os.path.lexists(dest_dir):
+                # 생성 시각을 이름에 넣는다 (rename은 디렉터리 mtime을 바꾸지 않으므로
+                # mtime으로는 백업이 만들어진 시점을 알 수 없다).
+                backup = os.path.join(
+                    parent, f".{base}.old-{int(time.time())}-{uuid.uuid4().hex}"
+                )
+                os.rename(dest_dir, backup)
+            try:
+                os.rename(staging, dest_dir)
+            except BaseException:  # CancelledError/KeyboardInterrupt에도 복구한다
+                if backup is not None:
+                    try:
+                        os.rename(backup, dest_dir)
+                    except OSError:
+                        # 복구도 실패하면 백업이 유일한 이전 설치본이므로 위치를 남긴다
+                        # (정리 루프는 dest가 없을 때 백업을 지우지 않는다).
+                        _LOGGER.error(
+                            "설치 교체와 복구에 모두 실패했습니다. 이전 설치본이 %s 에 보존되어 있습니다.",
+                            backup,
+                        )
+                        backup = None
+                        raise
+                    backup = None
+                raise
+        finally:
+            GitHubClient._remove_path(staging)  # 교체에 성공했다면 이미 없다
+        if backup is not None:
+            GitHubClient._remove_path(backup)
+
+    @staticmethod
+    def _cleanup_stale(parent: str, base: str) -> None:
+        """이전 설치가 비정상 종료되어 남은 스테이징/백업을 정리한다 (best-effort).
+
+        진행 중인 다른 설치를 지우지 않도록 오래된 것만 대상으로 한다.
+        - 스테이징(.<base>.new-*): 디렉터리 mtime 기준
+        - 백업(.<base>.old-<생성시각>-*): 이름에 든 생성 시각 기준. dest가 없으면
+          유일한 복구본일 수 있으므로 지우지 않는다.
+        정리 실패(경쟁 조건 포함)는 설치를 막지 않는다.
+        """
+        now = time.time()
+        dest_exists = os.path.lexists(os.path.join(parent, base))
+        new_prefix = f".{base}.new-"
+        old_prefix = f".{base}.old-"
+        try:
+            entries = os.listdir(parent)
+        except OSError:
+            return
+        for entry in entries:
+            path = os.path.join(parent, entry)
+            try:
+                if entry.startswith(new_prefix):
+                    created = os.path.getmtime(path)
+                elif entry.startswith(old_prefix) and dest_exists:
+                    created = float(entry[len(old_prefix):].split("-", 1)[0])
+                else:
+                    continue
+                if now - created > _STALE_STAGING_SECONDS:
+                    GitHubClient._remove_path(path)
+            except (OSError, ValueError):
+                continue
+
+    @staticmethod
+    def _remove_path(path: str) -> None:
+        """디렉터리(또는 심볼릭 링크)를 오류 없이 제거한다."""
+        if os.path.islink(path):
+            os.unlink(path)
+        else:
+            shutil.rmtree(path, ignore_errors=True)
 
     async def uninstall(self, hass: HomeAssistant, component_id: str) -> None:
         """Remove custom_components/<component_id>/ from HA config (blocking-safe)."""
@@ -595,7 +698,8 @@ class GitHubClient:
 
         업그레이드 시 새 릴리즈의 asset 이름이 바뀌거나 일부가 사라지면
         이전 릴리즈가 남긴 파일이 dest_dir에 그대로 남아 새 파일과 함께
-        로드될 수 있으므로, 기존 디렉토리를 비우고 이번 릴리즈의 파일만 남긴다.
+        로드될 수 있으므로, 이번 릴리즈의 파일만 담긴 새 디렉토리로 통째로 교체한다.
+        새 디렉토리를 먼저 완성한 뒤 교체하므로 쓰기 도중 실패해도 기존 설치본이 남는다.
         """
         # 기존 설치본을 지우기 전에 모든 이름을 검증한다 (2차 방어)
         names = [name for name, _content in files]
@@ -605,12 +709,12 @@ class GitHubClient:
         if len(set(names)) != len(names):
             raise ValueError(f"중복된 asset 이름: {sorted(names)!r}")
 
-        if os.path.isdir(dest_dir):
-            shutil.rmtree(dest_dir)
-        os.makedirs(dest_dir, exist_ok=True)
-        for name, content in files:
-            with open(os.path.join(dest_dir, name), "wb") as f:
-                f.write(content)
+        def _populate(staging: str) -> None:
+            for name, content in files:
+                with open(os.path.join(staging, name), "wb") as f:
+                    f.write(content)
+
+        GitHubClient._replace_dir(dest_dir, _populate)
 
     async def uninstall_plugin(self, hass: HomeAssistant, component_id: str) -> None:
         """www/community/<component_id>/ 삭제 (blocking-safe)."""
