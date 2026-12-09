@@ -96,3 +96,103 @@ class TestWritePluginFiles:
             assert os.path.isfile(keep), "검증 실패 시 기존 설치본을 지우면 안 된다"
             assert not os.path.exists(os.path.join(base, "community", "evil.js"))
             assert not os.path.exists(os.path.join(dest_dir, "good.js"))
+
+    def test_given_duplicate_names__when_written__then_raises_before_touching_install(self):
+        """
+        Given: 같은 이름의 asset이 두 번 들어옴 (뒤가 앞을 조용히 덮어쓸 수 있음)
+        When:  _write_plugin_files
+        Then:  ValueError, 기존 설치본 유지
+        """
+        with tempfile.TemporaryDirectory() as base:
+            dest_dir = os.path.join(base, "community", "card")
+            os.makedirs(dest_dir)
+            keep = os.path.join(dest_dir, "old.js")
+            with open(keep, "w") as f:
+                f.write("old")
+
+            with pytest.raises(ValueError):
+                GitHubClient._write_plugin_files(
+                    [("card.js", b"1"), ("card.js", b"2")], dest_dir
+                )
+
+            assert os.path.isfile(keep)
+
+
+class TestDownloadAndInstallPlugin:
+    @pytest.mark.asyncio
+    async def test_given_safe_and_unsafe_assets__when_installed__then_only_safe_files_written(self):
+        """
+        Given: 목록 조회 단계를 통과한 안전한 asset만 있음 (unsafe는 get_release_assets에서 제외)
+        When:  download_and_install_plugin
+        Then:  안전한 파일만 설치되고 반환 목록에도 그 파일만 들어 있다
+        """
+        raw = [
+            {"name": "../../x.js", "url": "u1"},
+            {"name": "card.js", "url": "u2"},
+        ]
+        session = MagicMock()
+
+        @asynccontextmanager
+        async def _get(url, **kwargs):
+            resp = MagicMock()
+            resp.status = 200
+            if "releases/tags" in url:
+                resp.json = AsyncMock(return_value={"assets": raw})
+            else:
+                resp.read = AsyncMock(return_value=b"code")
+            yield resp
+
+        session.get = _get
+        client = GitHubClient(token="t", session=session)
+
+        with tempfile.TemporaryDirectory() as base:
+            dest_dir = os.path.join(base, "www", "community", "card")
+            hass = MagicMock()
+            hass.config.path = MagicMock(return_value=dest_dir)
+
+            async def _run(func, *args):
+                return func(*args)
+
+            hass.async_add_executor_job = _run
+
+            names = await client.download_and_install_plugin(hass, "o/r", "card", "v1")
+
+            assert names == ["card.js"]
+            assert sorted(os.listdir(dest_dir)) == ["card.js"]
+            assert not os.path.exists(os.path.join(base, "x.js"))
+            assert not os.path.exists(os.path.join(base, "www", "x.js"))
+
+    @pytest.mark.asyncio
+    async def test_given_only_unsafe_assets__when_installed__then_error_and_existing_install_kept(self):
+        """
+        Given: 안전하지 않은 이름의 asset만 있어 필터링 후 0개, 기존 설치본이 있음
+        When:  download_and_install_plugin
+        Then:  RuntimeError, 기존 설치본은 그대로 남는다
+        """
+        session = MagicMock()
+
+        @asynccontextmanager
+        async def _get(url, **kwargs):
+            resp = MagicMock()
+            resp.status = 200
+            resp.json = AsyncMock(return_value={"assets": [{"name": "../x.js", "url": "u"}]})
+            yield resp
+
+        session.get = _get
+        client = GitHubClient(token="t", session=session)
+
+        with tempfile.TemporaryDirectory() as base:
+            dest_dir = os.path.join(base, "www", "community", "card")
+            os.makedirs(dest_dir)
+            keep = os.path.join(dest_dir, "old.js")
+            with open(keep, "w") as f:
+                f.write("old")
+            hass = MagicMock()
+            hass.config.path = MagicMock(return_value=dest_dir)
+            hass.async_add_executor_job = AsyncMock()
+
+            with pytest.raises(RuntimeError):
+                await client.download_and_install_plugin(hass, "o/r", "card", "v1")
+
+            assert os.path.isfile(keep)
+            hass.async_add_executor_job.assert_not_called()

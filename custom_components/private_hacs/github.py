@@ -573,9 +573,12 @@ class GitHubClient:
         로드될 수 있으므로, 기존 디렉토리를 비우고 이번 릴리즈의 파일만 남긴다.
         """
         # 기존 설치본을 지우기 전에 모든 이름을 검증한다 (2차 방어)
-        for name, _content in files:
+        names = [name for name, _content in files]
+        for name in names:
             if not is_safe_asset_name(name):
                 raise ValueError(f"안전하지 않은 asset 이름: {name!r}")
+        if len(set(names)) != len(names):
+            raise ValueError(f"중복된 asset 이름: {sorted(names)!r}")
 
         if os.path.isdir(dest_dir):
             shutil.rmtree(dest_dir)
