@@ -9,7 +9,7 @@ _async_update_data 분리(리팩토링) 테스트 — Given/When/Then(BDD)
 from __future__ import annotations
 
 import logging
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -309,3 +309,175 @@ class TestSwitchToCommitMode:
 
         assert coord.repos[0]["update_mode"] == UPDATE_MODE_COMMIT
         hass.config_entries.async_update_entry.assert_not_called()
+
+
+SHA_OLD = "1" * 40
+SHA_HEAD = "2" * 40
+
+
+class TestConfirmInstalledState:
+    """SHA 확정과 has_update 계산 분기."""
+
+    async def _run(self, hass, *, verify, repo_type="integration", is_installed=True,
+                   version="1.0.0", sha=None, latest=None):
+        github = make_github_client()
+        github.verify_installed_sha = AsyncMock(
+            side_effect=verify if isinstance(verify, Exception) else None,
+            return_value=None if isinstance(verify, Exception) else verify,
+        )
+        store = make_store()
+        coord = _coord(hass, [], github, store)
+        result = await coord._confirm_installed_state(
+            "o/r", "cid", "main", repo_type, is_installed,
+            latest if latest is not None else _branch(SHA_HEAD, "2.0.0"), version, sha,
+        )
+        return result, github, store
+
+    @pytest.mark.asyncio
+    async def test_given_sha_unknown_and_unverified__when_confirm__then_has_update_forced(self, hass):
+        """
+        Given: integration, 설치됨, installed_commit_sha 없음, latest=branch, verify False
+        When:  _confirm_installed_state
+        Then:  has_update=True, SHA는 알 수 없음 그대로, store 변경 없음
+        """
+        (version, sha, has_update), _gh, store = await self._run(hass, verify=False)
+
+        assert (version, sha, has_update) == ("1.0.0", None, True)
+        store.async_set_branch.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("remote_manifest", [None, "1.0.0"])
+    async def test_given_sha_unknown_and_version_not_decisive__when_unverified__then_forced_update(
+        self, hass, remote_manifest
+    ):
+        """
+        Given: SHA를 모르고 검증도 실패, 원격 manifest 버전이 없거나 설치 버전과 같음
+               (버전 비교만으로는 has_update=False가 되는 상황)
+        When:  _confirm_installed_state
+        Then:  has_update=True로 강제한다 (재설치로 정확한 SHA를 기록하도록 유도)
+        """
+        (_v, sha, has_update), _gh, _store = await self._run(
+            hass, verify=False, latest=_branch(SHA_HEAD, remote_manifest)
+        )
+
+        assert sha is None
+        assert has_update is True
+
+    @pytest.mark.asyncio
+    async def test_given_sha_unknown_and_verified__when_confirm__then_sha_confirmed(self, hass):
+        """
+        Given: 위와 같고 verify True
+        When:  _confirm_installed_state
+        Then:  SHA·버전이 HEAD 기준으로 확정되고 has_update=False
+        """
+        (version, sha, has_update), _gh, store = await self._run(hass, verify=True)
+
+        assert (version, sha, has_update) == ("2.0.0", SHA_HEAD, False)
+        store.async_set_branch.assert_awaited_once_with(
+            "cid", "main", {"installed_commit_sha": SHA_HEAD, "installed_version": "2.0.0"}
+        )
+
+    @pytest.mark.asyncio
+    async def test_given_external_update__when_confirm__then_has_update_cleared(self, hass):
+        """
+        Given: 기록된 SHA가 HEAD와 다르지만 실제 파일은 HEAD와 일치(verify True)
+        When:  _confirm_installed_state
+        Then:  has_update=False, SHA와 버전 갱신
+        """
+        (version, sha, has_update), _gh, store = await self._run(
+            hass, verify=True, sha=SHA_OLD
+        )
+
+        assert (version, sha, has_update) == ("2.0.0", SHA_HEAD, False)
+        store.async_set_branch.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_given_real_update_needed__when_confirm__then_has_update_kept(self, hass):
+        """
+        Given: 기록된 SHA가 HEAD와 다르고 파일도 다름(verify False)
+        When:  _confirm_installed_state
+        Then:  has_update=True 유지, store 변경 없음
+        """
+        (version, sha, has_update), _gh, store = await self._run(
+            hass, verify=False, sha=SHA_OLD
+        )
+
+        assert (version, sha, has_update) == ("1.0.0", SHA_OLD, True)
+        store.async_set_branch.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_given_same_sha__when_confirm__then_no_verify_and_no_update(self, hass):
+        """
+        Given: 기록된 SHA가 HEAD와 같음
+        When:  _confirm_installed_state
+        Then:  has_update=False, 검증을 호출하지 않는다
+        """
+        (_v, _s, has_update), github, _store = await self._run(
+            hass, verify=True, sha=SHA_HEAD, latest=_branch(SHA_HEAD, "1.0.0")
+        )
+
+        assert has_update is False
+        github.verify_installed_sha.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_given_plugin__when_confirm__then_verify_skipped(self, hass):
+        """
+        Given: repo_type=plugin (latest가 branch처럼 보이는 방어 상황 포함)
+        When:  _confirm_installed_state
+        Then:  verify_installed_sha를 호출하지 않는다
+        """
+        (_v, _s, _h), github, _store = await self._run(hass, verify=True, repo_type="plugin")
+
+        github.verify_installed_sha.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_given_not_installed__when_confirm__then_verify_skipped(self, hass):
+        """
+        Given: 설치되지 않음
+        When:  _confirm_installed_state
+        Then:  verify_installed_sha를 호출하지 않는다
+        """
+        (_v, _s, _h), github, _store = await self._run(
+            hass, verify=True, is_installed=False, version=None
+        )
+
+        github.verify_installed_sha.assert_not_awaited()
+
+
+class TestCheckHasIcon:
+    @pytest.mark.asyncio
+    async def test_given_plugin__when_check__then_false_without_disk_access(self, hass):
+        """
+        Given: repo_type=plugin
+        When:  _check_has_icon
+        Then:  디스크를 조회하지 않고 False
+        """
+        coord = _coord(hass, [])
+        with patch("os.path.isfile") as isfile:
+            assert await coord._check_has_icon("cid", "plugin") is False
+        isfile.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_given_invalid_component_id__when_check__then_false_without_disk_access(self, hass):
+        """
+        Given: 경로 이탈 시도 등 유효하지 않은 component_id
+        When:  _check_has_icon
+        Then:  디스크를 조회하지 않고 False
+        """
+        coord = _coord(hass, [])
+        with patch("os.path.isfile") as isfile:
+            assert await coord._check_has_icon("../evil", "integration") is False
+        isfile.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("exists", [True, False])
+    async def test_given_integration__when_check__then_reflects_icon_file(self, hass, exists):
+        """
+        Given: 유효한 integration, brand/icon.png 존재 여부 exists
+        When:  _check_has_icon
+        Then:  그 값을 반환한다 (조회 경로는 custom_components/<id>/brand/icon.png)
+        """
+        coord = _coord(hass, [])
+        with patch("os.path.isfile", return_value=exists) as isfile:
+            assert await coord._check_has_icon("cid", "integration") is exists
+        assert isfile.call_args.args[0].endswith("custom_components/cid/brand/icon.png")
