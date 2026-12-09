@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_REPOS, DOMAIN
 from .coordinator import PrivateHacsCoordinator, make_entry_key
+from .helpers import is_valid_repo, ref_path
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +32,16 @@ async def async_setup_entry(
     async_add_entities(
         PrivateHacsUpdateEntity(coordinator, entry, repo) for repo in repos
     )
+
+
+def _commits_url(repo: str, branch: str) -> str | None:
+    """커밋 로그 링크. repo/branch가 URL에 넣기 안전하지 않으면 None."""
+    if not is_valid_repo(repo):
+        return None
+    try:
+        return f"https://github.com/{repo}/commits/{ref_path(branch)}"
+    except ValueError:
+        return None
 
 
 class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateEntity):
@@ -190,7 +201,7 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
 
         # branch 타입이면 항상 커밋 로그 URL
         if latest_type == "branch" and repo:
-            return f"https://github.com/{repo}/commits/{branch}"
+            return _commits_url(repo, branch)
 
         # release/tag 타입이면 release_url 사용
         url = latest.get("release_url")
@@ -199,7 +210,7 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
 
         # latest 없는 초기 상태 — repo가 있으면 커밋 로그로 fallback
         if repo:
-            return f"https://github.com/{repo}/commits/{branch}"
+            return _commits_url(repo, branch)
 
         return None
 

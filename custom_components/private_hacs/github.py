@@ -16,11 +16,25 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 
-from .helpers import component_path, is_safe_asset_name
+from .helpers import (
+    component_path,
+    is_safe_asset_name,
+    is_valid_component_id,
+    is_valid_repo,
+    ref_path,
+    ref_query,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 _GITHUB_API = "https://api.github.com"
+
+
+def _repo(repo: str) -> str:
+    """URL에 넣기 전에 'owner/name' 형식을 확인한다 (토큰이 엉뚱한 엔드포인트로 가지 않게)."""
+    if not is_valid_repo(repo):
+        raise ValueError(f"잘못된 repo: {repo!r}")
+    return repo
 
 
 class GitHubAuthError(ConfigEntryAuthFailed):
@@ -48,7 +62,7 @@ class GitHubClient:
     # ------------------------------------------------------------------
 
     async def get_repo_info(self, repo: str) -> dict | None:
-        url = f"{_GITHUB_API}/repos/{repo}"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status == 200:
                 return await resp.json()
@@ -64,7 +78,7 @@ class GitHubClient:
 
     async def get_branches(self, repo: str) -> list[str]:
         """Return list of branch names for the repo."""
-        url = f"{_GITHUB_API}/repos/{repo}/branches?per_page=100"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/branches?per_page=100"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status != 200:
                 return []
@@ -72,7 +86,7 @@ class GitHubClient:
             return [b["name"] for b in data if isinstance(b, dict) and "name" in b]
 
     async def get_contents(self, repo: str, path: str = "") -> list | dict | None:
-        url = f"{_GITHUB_API}/repos/{repo}/contents/{path}"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/contents/{ref_path(path) if path else ''}"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status == 200:
                 return await resp.json()
@@ -93,7 +107,7 @@ class GitHubClient:
         ref(브랜치/커밋)의 전체 파일 트리를 {경로: blob_sha} 형태로 반환합니다.
         Git Trees API(recursive=1) 한 번으로 전체 구조를 가져옵니다.
         """
-        url = f"{_GITHUB_API}/repos/{repo}/git/trees/{ref}?recursive=1"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/git/trees/{ref_path(ref)}?recursive=1"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status != 200:
                 return None
@@ -168,7 +182,7 @@ class GitHubClient:
 
     async def get_readme(self, repo: str, branch: str = "main") -> str | None:
         """Fetch README content (decoded from base64)."""
-        url = f"{_GITHUB_API}/repos/{repo}/readme?ref={branch}"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/readme?ref={ref_query(branch)}"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status == 200:
                 data = await resp.json()
@@ -184,7 +198,7 @@ class GitHubClient:
 
     async def get_releases(self, repo: str, max_count: int = 10) -> list[dict]:
         """Return up to max_count releases (tag_name, name, published_at, html_url)."""
-        url = f"{_GITHUB_API}/repos/{repo}/releases?per_page={max_count}"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page={max_count}"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status != 200:
                 return []
@@ -213,7 +227,7 @@ class GitHubClient:
         Branch HEAD만 조회합니다 (update_mode=commit 전용).
         릴리즈/태그를 건너뛰고 바로 브랜치 커밋 SHA를 반환합니다.
         """
-        url = f"{_GITHUB_API}/repos/{repo}/branches/{branch}"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/branches/{ref_path(branch)}"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status == 200:
                 data = await resp.json()
@@ -225,7 +239,7 @@ class GitHubClient:
                     "type": "branch",
                     "version": remote_version or commit_sha[:7],
                     "download_ref": branch,
-                    "release_url": f"https://github.com/{repo}/commits/{branch}",
+                    "release_url": f"https://github.com/{_repo(repo)}/commits/{ref_path(branch)}",
                     "release_summary": None,
                     "commit_sha": commit_sha,
                     "remote_manifest_version": remote_version,
@@ -272,13 +286,13 @@ class GitHubClient:
         결과는 한 번 확인되면 store에 캐시되어 재사용되므로(coordinator 참고),
         이 메서드 자체는 폴링마다 호출되지 않는다 — 캐시가 없을 때만 호출된다.
         """
-        url = f"{_GITHUB_API}/repos/{repo}/releases?per_page=1"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page=1"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status == 200:
                 data = await resp.json()
                 if data:
                     return True
-        url = f"{_GITHUB_API}/repos/{repo}/tags?per_page=1"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/tags?per_page=1"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status == 200:
                 data = await resp.json()
@@ -302,7 +316,7 @@ class GitHubClient:
 
         try:
             # 1. Release — 현재 브랜치를 타겟으로 하는 최신 릴리즈 필터링
-            url = f"{_GITHUB_API}/repos/{repo}/releases?per_page=20"
+            url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page=20"
             async with self._session.get(url, headers=self._headers()) as resp:
                 _check_auth(resp.status)
                 if resp.status == 403:
@@ -327,7 +341,7 @@ class GitHubClient:
                         }
 
             # 2. Tag (브랜치 무관)
-            url = f"{_GITHUB_API}/repos/{repo}/tags"
+            url = f"{_GITHUB_API}/repos/{_repo(repo)}/tags"
             async with self._session.get(url, headers=self._headers()) as resp:
                 _check_auth(resp.status)
                 if resp.status == 403:
@@ -341,14 +355,14 @@ class GitHubClient:
                             "type": "tag",
                             "version": tag_name,
                             "download_ref": tag_name,
-                            "release_url": f"https://github.com/{repo}/releases/tag/{tag_name}",
+                            "release_url": f"https://github.com/{_repo(repo)}/releases/tag/{quote(tag_name, safe='/')}",
                             "release_summary": None,
                             "commit_sha": None,
                             "remote_manifest_version": None,
                         }
 
             # 3. Branch HEAD
-            url = f"{_GITHUB_API}/repos/{repo}/branches/{branch}"
+            url = f"{_GITHUB_API}/repos/{_repo(repo)}/branches/{ref_path(branch)}"
             async with self._session.get(url, headers=self._headers()) as resp:
                 _check_auth(resp.status)
                 if resp.status == 200:
@@ -361,7 +375,7 @@ class GitHubClient:
                         "type": "branch",
                         "version": remote_version or commit_sha[:7],
                         "download_ref": branch,
-                        "release_url": f"https://github.com/{repo}/commits/{branch}",
+                        "release_url": f"https://github.com/{_repo(repo)}/commits/{ref_path(branch)}",
                         "release_summary": None,
                         "commit_sha": commit_sha,
                         "remote_manifest_version": remote_version,
@@ -379,9 +393,11 @@ class GitHubClient:
         self, repo: str, ref: str, component_id: str
     ) -> str | None:
         """Return version from remote manifest.json at the given ref."""
+        if not is_valid_component_id(component_id):
+            return None
         url = (
-            f"{_GITHUB_API}/repos/{repo}/contents"
-            f"/custom_components/{component_id}/manifest.json?ref={ref}"
+            f"{_GITHUB_API}/repos/{_repo(repo)}/contents"
+            f"/custom_components/{component_id}/manifest.json?ref={ref_query(ref)}"
         )
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status != 200:
@@ -422,8 +438,8 @@ class GitHubClient:
     async def _download_archive(self, repo: str, ref: str) -> bytes:
         """Download zip archive, trying branch URL then tag URL."""
         urls = [
-            f"https://github.com/{repo}/archive/refs/heads/{ref}.zip",
-            f"https://github.com/{repo}/archive/refs/tags/{ref}.zip",
+            f"https://github.com/{_repo(repo)}/archive/refs/heads/{ref_path(ref)}.zip",
+            f"https://github.com/{_repo(repo)}/archive/refs/tags/{ref_path(ref)}.zip",
         ]
         for url in urls:
             async with self._session.get(
@@ -506,7 +522,7 @@ class GitHubClient:
         # 태그 이름에 '/'가 포함될 수 있으므로(예: "releases/2024-01-15") 하나의
         # 경로 세그먼트로 인코딩한다. 그대로 삽입하면 GitHub가 {tag} 파라미터를
         # 매칭하지 못해 릴리즈가 실제로 존재해도 404가 반환된다.
-        url = f"{_GITHUB_API}/repos/{repo}/releases/tags/{quote(tag, safe='')}"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases/tags/{quote(tag, safe='')}"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status != 200:
                 return []
