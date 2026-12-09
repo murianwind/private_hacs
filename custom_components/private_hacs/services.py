@@ -23,6 +23,7 @@ from .helpers import (
     is_valid_component_id,
     normalize_repo_config,
     valid_component_id,
+    valid_ref,
     valid_repo,
 )
 
@@ -44,7 +45,7 @@ _SCHEMA_INSTALL = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
         vol.Required("branch"): cv.string,
-        vol.Optional("ref"): cv.string,
+        vol.Optional("ref"): valid_ref,
     }
 )
 _SCHEMA_UNINSTALL = vol.Schema(
@@ -58,7 +59,7 @@ _SCHEMA_ADD_REPO = vol.Schema(
         vol.Required("repo"): valid_repo,
         vol.Required("name"): cv.string,
         vol.Required("component_id"): valid_component_id,
-        vol.Optional("branch", default="main"): cv.string,
+        vol.Optional("branch", default="main"): valid_ref,
         vol.Optional("update_mode", default="release"): vol.In(["release", "commit"]),
         vol.Optional("repo_type", default=REPO_TYPE_INTEGRATION): vol.In(REPO_TYPES),
     }
@@ -87,14 +88,14 @@ _SCHEMA_CHANGE_BRANCH = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
         vol.Required("branch"): cv.string,
-        vol.Required("new_branch"): cv.string,
+        vol.Required("new_branch"): valid_ref,
     }
 )
 _SCHEMA_GET_REPO_INFO = vol.Schema({vol.Required("repo"): valid_repo})
 _SCHEMA_GET_README    = vol.Schema(
     {
         vol.Required("repo"): valid_repo,
-        vol.Optional("branch", default="main"): cv.string,
+        vol.Optional("branch", default="main"): valid_ref,
     }
 )
 _SCHEMA_GET_RELEASES = vol.Schema(

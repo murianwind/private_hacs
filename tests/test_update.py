@@ -268,6 +268,37 @@ class TestReleaseUrl:
 
         assert "commits/test" in entity.release_url
 
+    def test_given_branch_with_hash__when_read__then_commits_url_is_encoded(self, hass):
+        """
+        Given: 저장된 branch가 'fix/a#b?c' (커밋 추적)
+        When:  release_url 읽기
+        Then:  '#', '?'가 인코딩되고 '/'는 유지된다 (링크가 깨지지 않는다)
+        """
+        repo_cfg = make_repo_item(branch="fix/a#b?c", update_mode="commit")
+        entry_key = make_entry_key("private_hacs", "fix/a#b?c")
+        data = {**_repo_data_commit(), "branch": "fix/a#b?c"}
+        entity = _make_entity(hass, repo_cfg, {entry_key: data})
+
+        assert entity.release_url == (
+            "https://github.com/Murianwind/private_hacs/commits/fix/a%23b%3Fc"
+        )
+
+    def test_given_invalid_stored_branch__when_read__then_none_not_exception(self, hass):
+        """
+        Given: 저장된 branch가 '..' 같은 비정상 값 (latest 없음)
+        When:  release_url 읽기
+        Then:  예외 없이 None (속성 접근이 상태 기록을 깨뜨리면 안 된다)
+        """
+        repo_cfg = make_repo_item(branch="..", update_mode="commit")
+        entry_key = make_entry_key("private_hacs", "..")
+        data = {
+            "repo": "Murianwind/private_hacs", "branch": "..",
+            "update_mode": "commit", "active": True,
+        }
+        entity = _make_entity(hass, repo_cfg, {entry_key: data})
+
+        assert entity.release_url is None
+
     def test_given_no_latest__when_read__then_fallback_to_commits_url(self, hass):
         """
         Given: latest 없음 (초기 상태)

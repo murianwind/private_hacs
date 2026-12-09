@@ -86,7 +86,7 @@ class GitHubClient:
             return [b["name"] for b in data if isinstance(b, dict) and "name" in b]
 
     async def get_contents(self, repo: str, path: str = "") -> list | dict | None:
-        url = f"{_GITHUB_API}/repos/{_repo(repo)}/contents/{quote(path, safe='/')}"
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/contents/{ref_path(path) if path else ''}"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status == 200:
                 return await resp.json()

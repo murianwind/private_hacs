@@ -192,3 +192,84 @@ class TestRemoteManifestLookup:
         client, urls = _recording_client()
         assert await client._get_remote_manifest_version("o/r", "abc", "../..") is None
         assert urls == []
+
+
+class TestBranchSchemas:
+    """GitHub로 나가는 branch/ref 입력은 스키마에서 거부한다 (저장 후 폴링마다 실패하는 것 방지)."""
+
+    BAD = ["..", "", "a//b", "a/../b", "/a", "a/"]
+
+    @pytest.mark.parametrize("value", BAD)
+    def test_given_bad_branch__when_add_repo__then_schema_rejects(self, value):
+        """Given: 잘못된 branch / When: add_repo 스키마 / Then: vol.Invalid"""
+        with pytest.raises(vol.Invalid):
+            services._SCHEMA_ADD_REPO(
+                {"repo": "o/r", "name": "n", "component_id": "x", "branch": value}
+            )
+
+    @pytest.mark.parametrize("value", BAD)
+    def test_given_bad_branch__when_get_readme__then_schema_rejects(self, value):
+        """Given: 잘못된 branch / When: get_readme 스키마 / Then: vol.Invalid"""
+        with pytest.raises(vol.Invalid):
+            services._SCHEMA_GET_README({"repo": "o/r", "branch": value})
+
+    @pytest.mark.parametrize("value", BAD)
+    def test_given_bad_new_branch__when_change_branch__then_schema_rejects(self, value):
+        """Given: 잘못된 new_branch / When: change_branch 스키마 / Then: vol.Invalid"""
+        with pytest.raises(vol.Invalid):
+            services._SCHEMA_CHANGE_BRANCH(
+                {"component_id": "x", "branch": "main", "new_branch": value}
+            )
+
+    @pytest.mark.parametrize("value", BAD)
+    def test_given_bad_ref__when_install__then_schema_rejects(self, value):
+        """Given: 잘못된 ref / When: install 스키마 / Then: vol.Invalid"""
+        with pytest.raises(vol.Invalid):
+            services._SCHEMA_INSTALL({"component_id": "x", "branch": "main", "ref": value})
+
+    @pytest.mark.parametrize("value", ["main", "feature/x", "release-1.2", "fix/a#b", "v1.0.0"])
+    def test_given_normal_branch__when_add_repo__then_schema_accepts(self, value):
+        """Given: 정상 브랜치명(슬래시/#/점 포함) / When: 스키마 / Then: 통과"""
+        out = services._SCHEMA_ADD_REPO(
+            {"repo": "o/r", "name": "n", "component_id": "x", "branch": value}
+        )
+        assert out["branch"] == value
+
+    @pytest.mark.parametrize("value", ["..", "", "a//b"])
+    def test_given_legacy_bad_stored_branch__when_remove_repo__then_schema_still_accepts(self, value):
+        """
+        Given: 예전에 저장된 비정상 branch (기존 항목의 식별자)
+        When:  remove_repo 스키마
+        Then:  통과 — 정리(삭제)할 수 있어야 한다
+        """
+        out = services._SCHEMA_REMOVE_REPO({"component_id": "x", "branch": value})
+        assert out["branch"] == value
+
+
+class TestGetContentsPath:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["..", "a/../b", "/etc", "a//b"])
+    async def test_given_traversal_path__when_get_contents__then_value_error_without_request(self, path):
+        """
+        Given: '..' 등이 포함된 path
+        When:  get_contents
+        Then:  ValueError, 요청 없음 (repo/ref와 같은 수준으로 방어)
+        """
+        client, urls = _recording_client()
+        with pytest.raises(ValueError):
+            await client.get_contents("o/r", path)
+        assert urls == []
+
+    @pytest.mark.asyncio
+    async def test_given_normal_path__when_get_contents__then_requests_encoded_url(self):
+        """Given: 'custom_components' / When: get_contents / Then: 그대로 요청"""
+        client, urls = _recording_client([])
+        await client.get_contents("o/r", "custom_components")
+        assert urls == ["https://api.github.com/repos/o/r/contents/custom_components"]
+
+    @pytest.mark.asyncio
+    async def test_given_empty_path__when_get_contents__then_requests_root(self):
+        """Given: 기본값 '' / When: get_contents / Then: 루트 contents 요청"""
+        client, urls = _recording_client([])
+        await client.get_contents("o/r")
+        assert urls == ["https://api.github.com/repos/o/r/contents/"]

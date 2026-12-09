@@ -681,6 +681,28 @@ class TestAuthFailurePropagation:
             await coord._async_update_data()
 
 
+class TestInvalidRefDuringPolling:
+
+    @pytest.mark.asyncio
+    async def test_given_resolve_raises_value_error__when_polled__then_keeps_previous_latest(self, hass):
+        """
+        Given: 1차 폴링 성공 후, 잘못된 ref 때문에 resolve_latest가 ValueError
+        When:  2차 _async_update_data 실행
+        Then:  예외 없이 완료되고 이전 latest를 유지한다
+        """
+        github = AsyncMock()
+        github.resolve_latest = AsyncMock(return_value=_release_latest("v2.0.0"))
+        coord = _make_coord(hass, [make_repo_item()], github)
+        first = await coord._async_update_data()
+        coord.data = first
+
+        github.resolve_latest = AsyncMock(side_effect=ValueError("잘못된 ref: '..'"))
+        second = await coord._async_update_data()
+
+        key = make_entry_key("private_hacs", "main")
+        assert second[key]["latest"] == first[key]["latest"]
+
+
 class TestRefresh:
 
     @pytest.mark.asyncio

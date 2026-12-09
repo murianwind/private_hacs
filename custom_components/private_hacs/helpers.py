@@ -59,6 +59,14 @@ def _check_ref(ref: Any) -> str:
     return ref
 
 
+def valid_ref(value: Any) -> str:
+    """서비스 스키마용 voluptuous 검증기 (브랜치/ref 입력)."""
+    try:
+        return _check_ref(value)
+    except ValueError as err:
+        raise vol.Invalid(str(err)) from err
+
+
 def ref_path(ref: Any) -> str:
     """URL 경로 세그먼트용 인코딩. 'feature/x'처럼 '/'는 유지한다."""
     return quote(_check_ref(ref), safe="/")
