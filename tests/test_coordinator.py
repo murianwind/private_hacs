@@ -40,6 +40,30 @@ def test_strip_v__given_version_with_v_prefix__when_called__then_removes_prefix(
     assert _strip_v("") == ""
 
 
+@pytest.mark.parametrize("value,expected", [
+    ("vv1", "vv1"),          # 접두사는 하나만, 그리고 숫자 앞에서만
+    ("v", "v"),              # 'v'만 있는 값이 빈 문자열이 되면 안 된다
+    ("version", "version"),  # 숫자가 뒤따르지 않으면 건드리지 않는다
+    ("vNext", "vNext"),
+    ("v1", "1"),
+    ("v0.0.1-rc1", "0.0.1-rc1"),
+])
+def test_strip_v__given_non_version_like_values__when_called__then_only_single_v_before_digit_removed(
+    value, expected
+):
+    """
+    Given: 'vv1', 'v', 'version' 처럼 str.lstrip('v')가 잘못 변형하던 값
+    When:  _strip_v 호출
+    Then:  선행 'v' 하나가 숫자 앞에 있을 때만 제거한다
+    """
+    assert _strip_v(value) == expected
+
+
+def test_strip_v__given_none__when_called__then_returned_as_is():
+    """Given: None / When: _strip_v 호출 / Then: 그대로 반환 (기존 동작 유지)"""
+    assert _strip_v(None) is None
+
+
 # ══════════════════════════════════════════════════════════════════════
 # _compute_has_update — 인스턴스 없이 직접 테스트 (언바운드 호출)
 # ══════════════════════════════════════════════════════════════════════
