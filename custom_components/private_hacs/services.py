@@ -194,14 +194,78 @@ def async_unregister_services(hass: HomeAssistant) -> None:
 # ------------------------------------------------------------------
 
 def _get_entry(hass: HomeAssistant) -> ConfigEntry | None:
+    """Private HACS의 config entry를 돌려줍니다.
+
+    config flow가 unique_id=DOMAIN으로 단일 인스턴스만 허용하므로(중복 설정은
+    abort) entry는 최대 하나이고, 첫 번째 entry를 대상으로 한다.
+    """
     entries = hass.config_entries.async_entries(DOMAIN)
     return entries[0] if entries else None
 
 
-def _get_entry_data(hass: HomeAssistant) -> dict | None:
-    for entry_data in hass.data.get(DOMAIN, {}).values():
-        return entry_data
-    return None
+def _get_entry_data(hass: HomeAssistant, entry: ConfigEntry | None = None) -> dict | None:
+    """entry_id 기준으로 entry_data를 조회합니다.
+
+    entry를 생략하면 _get_entry()가 돌려주는 entry를 기준으로 한다. 이렇게
+    해서 entry와 entry_data가 항상 같은 config entry를 가리킨다.
+    """
+    if entry is None:
+        entry = _get_entry(hass)
+    if entry is None:
+        return None
+    return hass.data.get(DOMAIN, {}).get(entry.entry_id)
+
+
+def _require_entry(hass: HomeAssistant) -> ConfigEntry:
+    entry = _get_entry(hass)
+    if entry is None:
+        raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
+    return entry
+
+
+def _current_repos(entry: ConfigEntry) -> list[dict]:
+    """config entry에 저장된 저장소 목록(active 필드 정규화 적용, 새 리스트)."""
+    return normalize_repo_config(list(entry.data.get(CONF_REPOS, [])))
+
+
+def _save_repos(
+    hass: HomeAssistant, entry: ConfigEntry, new_repos: list[dict]
+) -> dict | None:
+    """저장소 목록을 config entry에 저장하고 coordinator.repos에 반영합니다.
+
+    로드된 entry_data가 있으면 돌려준다(없으면 None). 이후 data 즉시 반영,
+    리스너 갱신, refresh는 작업마다 다르므로 호출 측이 이어서 처리한다.
+    """
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_REPOS: new_repos}
+    )
+    entry_data = _get_entry_data(hass, entry)
+    if entry_data:
+        entry_data["coordinator"].repos = new_repos
+    return entry_data
+
+
+def _drop_coordinator_data(coordinator, *entry_keys: str) -> None:
+    """coordinator.data에서 항목을 즉시 제거합니다 (없는 키는 무시).
+
+    리스너 갱신은 호출 측이 결정한다(뒤이어 refresh를 하는 경우 등).
+    """
+    if coordinator.data:
+        for entry_key in entry_keys:
+            coordinator.data.pop(entry_key, None)
+
+
+def _patch_coordinator_data(coordinator, patches: dict[str, dict]) -> None:
+    """coordinator.data의 항목별 필드를 즉시 반영하고 리스너를 갱신합니다.
+
+    다음 폴링을 기다리지 않고 패널/엔티티가 바로 바뀌게 한다. 존재하지 않는
+    키는 무시한다.
+    """
+    if coordinator.data:
+        for entry_key, fields in patches.items():
+            if entry_key in coordinator.data:
+                coordinator.data[entry_key].update(fields)
+    coordinator.async_update_listeners()
 
 
 def _require_entry_data(hass: HomeAssistant) -> dict:
@@ -508,12 +572,10 @@ async def _do_add_repo(
         )
         update_mode = "release"
 
-    entry = _get_entry(hass)
-    if entry is None:
-        raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
+    entry = _require_entry(hass)
 
     # 저장소 존재 여부 사전 검증
-    ed = _get_entry_data(hass)
+    ed = _get_entry_data(hass, entry)
     if ed:
         github = ed["github"]
         try:
@@ -526,8 +588,7 @@ async def _do_add_repo(
                 "주소가 올바른지, Private 저장소라면 토큰이 설정됐는지 확인하세요."
             )
 
-    # active 필드 정규화
-    current_repos: list[dict] = normalize_repo_config(list(entry.data.get(CONF_REPOS, [])))
+    current_repos = _current_repos(entry)
 
     # 같은 component_id + branch 조합 중복 체크
     if any(r["component_id"] == component_id and r.get("branch", "main") == branch
@@ -566,14 +627,9 @@ async def _do_add_repo(
     }
     current_repos.append(new_repo_cfg)
 
-    hass.config_entries.async_update_entry(
-        entry, data={**entry.data, CONF_REPOS: current_repos}
-    )
-
-    ed = _get_entry_data(hass)
+    ed = _save_repos(hass, entry, current_repos)
     if ed:
         coordinator = ed["coordinator"]
-        coordinator.repos = current_repos
 
         if "async_add_entities" in ed:
             from .update import PrivateHacsUpdateEntity
@@ -583,11 +639,8 @@ async def _do_add_repo(
 
 
 async def _do_remove_repo(hass: HomeAssistant, component_id: str, branch: str) -> None:
-    entry = _get_entry(hass)
-    if entry is None:
-        raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
-
-    current_repos: list[dict] = normalize_repo_config(list(entry.data.get(CONF_REPOS, [])))
+    entry = _require_entry(hass)
+    current_repos = _current_repos(entry)
 
     # 삭제 대상 찾기
     target = next(
@@ -616,24 +669,18 @@ async def _do_remove_repo(hass: HomeAssistant, component_id: str, branch: str) -
     else:
         auto_activate_branch = None
 
-    hass.config_entries.async_update_entry(
-        entry, data={**entry.data, CONF_REPOS: new_repos}
-    )
-
-    ed = _get_entry_data(hass)
+    ed = _save_repos(hass, entry, new_repos)
     if ed:
         coordinator = ed["coordinator"]
-        coordinator.repos = new_repos
 
         entry_key = make_entry_key(component_id, branch)
-        if coordinator.data:
-            coordinator.data.pop(entry_key, None)
-            # 자동 활성화 시 coordinator.data에도 즉시 반영
-            if auto_activate_branch:
-                auto_key = make_entry_key(component_id, auto_activate_branch)
-                if auto_key in coordinator.data:
-                    coordinator.data[auto_key]["active"] = True
-        coordinator.async_update_listeners()
+        _drop_coordinator_data(coordinator, entry_key)
+        # 자동 활성화 시 coordinator.data에도 즉시 반영
+        patches = (
+            {make_entry_key(component_id, auto_activate_branch): {"active": True}}
+            if auto_activate_branch else {}
+        )
+        _patch_coordinator_data(coordinator, patches)
 
         entity = ed.get("update_entities", {}).get(entry_key)
         if entity:
@@ -656,12 +703,8 @@ async def _do_toggle_branch(
     활성화 시: 같은 component_id의 다른 모든 브랜치를 비활성화 후 설치.
     비활성화 시: 상태만 변경.
     """
-    entry = _get_entry(hass)
-    if entry is None:
-        raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
-
-    # active 필드 정규화 후 처리
-    current_repos: list[dict] = normalize_repo_config(list(entry.data.get(CONF_REPOS, [])))
+    entry = _require_entry(hass)
+    current_repos = _current_repos(entry)
     found = False
     new_repos = []
     for r in current_repos:
@@ -677,27 +720,18 @@ async def _do_toggle_branch(
     if not found:
         raise HomeAssistantError(f"'{component_id}@{branch}'를 찾을 수 없습니다.")
 
-    # config entry에 저장
-    hass.config_entries.async_update_entry(
-        entry, data={**entry.data, CONF_REPOS: new_repos}
-    )
-
-    ed = _get_entry_data(hass)
+    ed = _save_repos(hass, entry, new_repos)
     if not ed:
         return
 
     coordinator = ed["coordinator"]
-    coordinator.repos = new_repos
 
     # coordinator.data에 active 즉시 반영
-    if coordinator.data:
-        for r in new_repos:
-            if r["component_id"] == component_id:
-                ek = make_entry_key(component_id, r.get("branch", "main"))
-                if ek in coordinator.data:
-                    coordinator.data[ek]["active"] = r["active"]
-
-    coordinator.async_update_listeners()
+    _patch_coordinator_data(coordinator, {
+        make_entry_key(component_id, r.get("branch", "main")): {"active": r["active"]}
+        for r in new_repos
+        if r["component_id"] == component_id
+    })
     _LOGGER.info(
         "Branch %s@%s set active=%s",
         component_id, branch, active,
@@ -712,11 +746,8 @@ async def _do_set_update_mode(
     hass: HomeAssistant, component_id: str, branch: str, update_mode: str
 ) -> None:
     """브랜치의 update_mode(release/commit)를 변경합니다."""
-    entry = _get_entry(hass)
-    if entry is None:
-        raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
-
-    current_repos: list[dict] = normalize_repo_config(list(entry.data.get(CONF_REPOS, [])))
+    entry = _require_entry(hass)
+    current_repos = _current_repos(entry)
     found = False
     target_repo_type = REPO_TYPE_INTEGRATION
     for r in current_repos:
@@ -740,18 +771,12 @@ async def _do_set_update_mode(
         for r in current_repos
     ]
 
-    hass.config_entries.async_update_entry(
-        entry, data={**entry.data, CONF_REPOS: new_repos}
-    )
-
-    ed = _get_entry_data(hass)
+    ed = _save_repos(hass, entry, new_repos)
     if ed:
         coordinator = ed["coordinator"]
-        coordinator.repos = new_repos
-        entry_key = make_entry_key(component_id, branch)
-        if coordinator.data and entry_key in coordinator.data:
-            coordinator.data[entry_key]["update_mode"] = update_mode
-        coordinator.async_update_listeners()
+        _patch_coordinator_data(coordinator, {
+            make_entry_key(component_id, branch): {"update_mode": update_mode}
+        })
         # async_request_refresh()는 10초 디바운서를 거치므로, 직전에 다른
         # 갱신이 있었다면 이 호출이 아무 일도 하지 않고 즉시 반환할 수 있다
         # (release_url 등이 새 모드 기준으로 갱신되지 않은 채로 끝남).
@@ -786,11 +811,8 @@ async def _do_change_branch(
     if not new_branch:
         raise HomeAssistantError("새 브랜치명을 입력해주세요.")
 
-    entry = _get_entry(hass)
-    if entry is None:
-        raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
-
-    current_repos: list[dict] = normalize_repo_config(list(entry.data.get(CONF_REPOS, [])))
+    entry = _require_entry(hass)
+    current_repos = _current_repos(entry)
     target = next(
         (r for r in current_repos
          if r["component_id"] == component_id and r.get("branch", "main") == branch),
@@ -816,11 +838,7 @@ async def _do_change_branch(
     new_target = {**target, "branch": new_branch}
     new_repos = [new_target if r is target else r for r in current_repos]
 
-    hass.config_entries.async_update_entry(
-        entry, data={**entry.data, CONF_REPOS: new_repos}
-    )
-
-    ed = _get_entry_data(hass)
+    ed = _save_repos(hass, entry, new_repos)
     old_entry_key = make_entry_key(component_id, branch)
 
     if ed:
@@ -829,9 +847,7 @@ async def _do_change_branch(
         await store.async_remove_branch(component_id, new_branch)
 
         coordinator = ed["coordinator"]
-        coordinator.repos = new_repos
-        if coordinator.data:
-            coordinator.data.pop(old_entry_key, None)
+        _drop_coordinator_data(coordinator, old_entry_key)
 
         old_entity = ed.get("update_entities", {}).get(old_entry_key)
         if old_entity:
