@@ -74,283 +74,336 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
         has_icon_cache: dict[str, bool] = {}
 
         for item in self.repos:
-            repo: str = item["repo"]
-            component_id: str = item["component_id"]
-            branch: str = item.get("branch", "main")
-            active: bool = item.get("active", True)
-            repo_type: str = item.get("repo_type", REPO_TYPE_INTEGRATION)
-            update_mode: str = item.get("update_mode", UPDATE_MODE_RELEASE)
-            # 프론트엔드 카드(plugin)는 소스 브랜치에 빌드물이 없는 경우가
-            # 많아 커밋 추적을 지원하지 않는다. 설정값이 잘못 저장되어
-            # 있더라도(예: 과거 데이터, 수동 편집) 항상 release 모드로
-            # 동작하도록 방어적으로 강제한다.
-            if repo_type == REPO_TYPE_PLUGIN:
-                update_mode = UPDATE_MODE_RELEASE
-            entry_key = make_entry_key(component_id, branch)
-
-            # 설치 여부: 캐시 활용
-            if component_id not in installed_cache:
-                installed_cache[component_id] = await self._check_installed(
-                    component_id, repo_type
-                )
-            is_installed = installed_cache[component_id]
-
-            # has_icon: 통합구성요소의 brand/icon.png 관례. 프론트엔드
-            # 카드(plugin)에는 해당 개념이 없으므로 디스크 조회를 생략한다.
-            if component_id not in has_icon_cache:
-                if repo_type == REPO_TYPE_PLUGIN or not is_valid_component_id(component_id):
-                    has_icon_cache[component_id] = False
-                else:
-                    icon_path = self.hass.config.path(
-                        "custom_components", component_id, "brand", "icon.png"
-                    )
-                    has_icon_cache[component_id] = await self.hass.async_add_executor_job(
-                        os.path.isfile, icon_path
-                    )
-
-            # latest 조회
-            # - update_mode=release: release → tag → branch 순 (기존 동작)
-            # - update_mode=commit: branch HEAD만 조회
-            #
-            # commit 모드는 릴리즈를 아예 조회하지 않으므로, "이 저장소에
-            # 릴리즈/태그가 있는지"는 패널 UI가 모드 전환 버튼을 보여줄지
-            # 판단하는 데 별도로 필요하다. 릴리즈 유무는 한 번 확인되면
-            # 사실상 바뀌지 않는 정보이므로(릴리즈가 생겼다가 전부
-            # 사라지는 경우는 드묾) store에 캐시해두고, 캐시가 없을 때만
-            # (False일 때만) 가볍게 재확인한다 — 매 폴링 API 호출을 피한다.
-            try:
-                if update_mode == UPDATE_MODE_COMMIT:
-                    latest = await self.github.resolve_branch_latest(
-                        repo, component_id, branch
-                    )
-                    if latest is not None:
-                        store_entry_for_cache = self.store.get_branch(component_id, branch)
-                        cached_has_release = store_entry_for_cache.get("has_release_or_tag", False)
-                        if not cached_has_release:
-                            try:
-                                cached_has_release = await self.github.has_any_release_or_tag(repo)
-                            except Exception as err:
-                                _LOGGER.debug(
-                                    "has_any_release_or_tag failed for %s: %s", repo, err
-                                )
-                                cached_has_release = False
-                            if cached_has_release:
-                                await self.store.async_set_branch(
-                                    component_id, branch, {"has_release_or_tag": True}
-                                )
-                        latest["has_release_or_tag"] = cached_has_release
-                else:
-                    latest = await self.github.resolve_latest(repo, component_id, branch)
-                    if latest is not None:
-                        # release 모드에서 release/tag 타입이 나왔다면 릴리즈가
-                        # 있다는 게 이미 증명된 것이므로 캐시를 채워둔다
-                        # (나중에 commit 모드로 전환해도 재확인이 필요 없도록).
-                        if latest.get("type") in ("release", "tag"):
-                            await self.store.async_set_branch(
-                                component_id, branch, {"has_release_or_tag": True}
-                            )
-            except ConfigEntryAuthFailed:
-                raise
-            except Exception as err:
-                _LOGGER.warning("Failed to fetch version info for %s@%s: %s", repo, branch, err)
-                latest = (self.data or {}).get(entry_key, {}).get("latest")
-
-            # resolve_branch_latest/resolve_latest가 예외 없이 None을 반환한
-            # 경우(예: GitHub 서버 일시 장애 503, "Unicorn!" 페이지 등)도
-            # 예외 경로와 동일하게 취급한다. 그렇지 않으면 latest=None으로
-            # 그대로 진행되어 이번 폴링에서만 "정보 없음"이 되고, 자칫
-            # has_update가 잘못된 값(False)으로 계산될 위험이 있다.
-            # 이전 폴링에서 얻은 값을 그대로 유지해 일시적 장애가 상태를
-            # 잘못 덮어쓰지 않도록 한다.
-            if latest is None:
-                latest = (self.data or {}).get(entry_key, {}).get("latest")
-                if latest is not None:
-                    _LOGGER.debug(
-                        "%s@%s: latest 조회 실패(일시적) — 이전 값 유지: %s",
-                        component_id, branch,
-                        latest.get("commit_sha", latest.get("version")),
-                    )
-
-            installed_version, version_source = await self._resolve_installed_version(
-                component_id, branch, active, repo_type
-            )
-            store_entry = self.store.get_branch(component_id, branch)
-            installed_commit_sha = store_entry.get("installed_commit_sha")
-
-            if version_source == "manifest" and installed_version:
-                await self.store.async_set_branch(
-                    component_id, branch, {"installed_version": installed_version}
-                )
-                _LOGGER.debug(
-                    "Auto-detected %s@%s v%s from manifest.json — persisted to store",
-                    component_id, branch, installed_version,
-                )
-                version_source = "store"
-
-            # 브랜치(커밋 추적) 타입이고 설치는 됐는데 installed_commit_sha가
-            # store에 없는 경우: "현재 remote SHA = 설치된 SHA"로 추측해서
-            # 덮어써버리면 실제 변경 사항을 영원히 놓치게 된다(과거 버그).
-            #
-            # 대신 파일 내용을 직접 비교해 검증을 시도한다(verify_installed_sha).
-            # 로컬 파일과 원격 HEAD의 모든 blob SHA가 일치하면 — 즉 설치된
-            # 파일이 정말로 HEAD와 동일하면 — 그때만 SHA를 안전하게 확정한다.
-            # 검증에 실패하거나 다르면 "알 수 없음" 상태를 유지하고
-            # has_update=True로 표시해 사용자가 재설치하도록 유도한다.
-            # verify_installed_sha는 custom_components/{component_id}/ 트리를
-            # 전제로 하므로 통합구성요소(integration) 전용이다. 프론트엔드
-            # 카드(plugin)는 애초에 커밋 추적을 쓰지 않으므로(latest.type이
-            # branch가 될 일이 없도록 위에서 release 모드로 강제됨) 이 블록
-            # 전체를 건너뛴다.
-            sha_unknown_but_installed = (
-                repo_type == REPO_TYPE_INTEGRATION
-                and is_installed
-                and installed_version
-                and not installed_commit_sha
-                and latest
-                and latest.get("type") == "branch"
-                and latest.get("commit_sha")
-            )
-
-            if sha_unknown_but_installed:
-                head_sha = latest["commit_sha"]
-                try:
-                    verified = await self.github.verify_installed_sha(
-                        self.hass, repo, component_id, head_sha
-                    )
-                except Exception as err:
-                    _LOGGER.debug(
-                        "verify_installed_sha failed for %s@%s: %s", component_id, branch, err
-                    )
-                    verified = False
-
-                if verified:
-                    installed_commit_sha = head_sha
-                    new_manifest_version = latest.get("remote_manifest_version")
-                    update_data: dict = {"installed_commit_sha": installed_commit_sha}
-                    if new_manifest_version:
-                        installed_version = new_manifest_version
-                        update_data["installed_version"] = installed_version
-                    await self.store.async_set_branch(component_id, branch, update_data)
-                    _LOGGER.debug(
-                        "Verified installed files match %s@%s HEAD — confirmed SHA %s (version: %s)",
-                        component_id, branch, installed_commit_sha[:7], installed_version,
-                    )
-                    sha_unknown_but_installed = False
-
-            has_update = self._compute_has_update(latest, installed_version, installed_commit_sha)
-            if sha_unknown_but_installed:
-                has_update = True
-                _LOGGER.debug(
-                    "%s@%s: installed_commit_sha unknown and could not be verified — "
-                    "flagging has_update so a reinstall can record the correct SHA",
-                    component_id, branch,
-                )
-
-            # 방법 A: SHA가 있는데 has_update=True로 나온 경우에도 verify 재시도.
-            # HACS 등 외부 도구가 Private HACS store를 우회해 파일을 직접
-            # 교체했을 수 있다 — store에 기록된 installed_commit_sha는 이전
-            # 버전 그대로지만, 실제 디스크 파일은 이미 최신 HEAD와 동일할 수 있다.
-            # 이 경우 verify_installed_sha가 True를 반환하면:
-            #   - store의 installed_commit_sha를 최신 SHA로 갱신
-            #   - has_update를 False로 전환 (실제로는 이미 최신 상태이므로)
-            # 검증 실패 시에는 has_update=True를 유지(정말로 업데이트가 필요한 상황).
-            if (
-                repo_type == REPO_TYPE_INTEGRATION
-                and has_update
-                and not sha_unknown_but_installed
-                and installed_commit_sha          # 기존 SHA가 있고
-                and latest
-                and latest.get("type") == "branch"
-                and latest.get("commit_sha")
-                and latest["commit_sha"] != installed_commit_sha
-            ):
-                head_sha = latest["commit_sha"]
-                try:
-                    verified = await self.github.verify_installed_sha(
-                        self.hass, repo, component_id, head_sha
-                    )
-                except Exception as err:
-                    _LOGGER.debug(
-                        "verify_installed_sha (external-update check) failed for %s@%s: %s",
-                        component_id, branch, err
-                    )
-                    verified = False
-
-                if verified:
-                    # 파일이 실제로 HEAD와 일치 — 외부 도구가 이미 업데이트한 것.
-                    # SHA뿐 아니라 manifest 버전도 함께 갱신해야 패널/알림에서
-                    # 버전 표시가 이전 값으로 남지 않는다.
-                    installed_commit_sha = head_sha
-                    new_manifest_version = latest.get("remote_manifest_version")
-                    update_data: dict = {"installed_commit_sha": installed_commit_sha}
-                    if new_manifest_version:
-                        installed_version = new_manifest_version
-                        update_data["installed_version"] = installed_version
-                    await self.store.async_set_branch(component_id, branch, update_data)
-                    has_update = False
-                    _LOGGER.debug(
-                        "External update detected for %s@%s: files match HEAD %s "
-                        "(version: %s) — store updated, has_update cleared",
-                        component_id, branch, installed_commit_sha[:7],
-                        installed_version,
-                    )
-
-            # latest가 branch 타입인데 update_mode가 release인 경우
-            # → 릴리즈/태그가 없는 저장소 확인 — config entry에 commit으로 영구 저장
-            # 프론트엔드 카드(plugin)는 커밋 추적을 지원하지 않으므로 이
-            # 자동 전환 대상에서 제외한다 — 릴리즈가 없으면 그냥 설치 불가
-            # 상태(latest.type == "branch")로 남겨두고 사용자가 릴리즈를
-            # 만들 때까지 기다린다.
-            if (
-                repo_type == REPO_TYPE_INTEGRATION
-                and latest
-                and latest.get("type") == "branch"
-                and update_mode == UPDATE_MODE_RELEASE
-            ):
-                _LOGGER.debug(
-                    "No release/tag for %s@%s — auto-switching update_mode to commit",
-                    component_id, branch,
-                )
-                update_mode = UPDATE_MODE_COMMIT
-                # repos 리스트와 config entry 모두 업데이트 (재시작 후에도 유지)
-                for r in self.repos:
-                    if r["component_id"] == component_id and r.get("branch", "main") == branch:
-                        r["update_mode"] = UPDATE_MODE_COMMIT
-                        break
-                # config entry 갱신 (비동기 — fire and forget으로 처리)
-                entries = self.hass.config_entries.async_entries(DOMAIN)
-                if entries:
-                    entry = entries[0]
-                    updated_repos = [
-                        {**r, "update_mode": UPDATE_MODE_COMMIT}
-                        if r["component_id"] == component_id and r.get("branch", "main") == branch
-                        else r
-                        for r in entry.data.get(CONF_REPOS, [])
-                    ]
-                    self.hass.config_entries.async_update_entry(
-                        entry, data={**entry.data, CONF_REPOS: updated_repos}
-                    )
-
-            results[entry_key] = {
-                "entry_key": entry_key,
-                "repo": repo,
-                "name": item.get("name", repo),
-                "component_id": component_id,
-                "branch": branch,
-                "active": active,
-                "repo_type": repo_type,
-                "update_mode": update_mode,
-                "latest": latest,
-                "installed_version": installed_version,
-                "installed_commit_sha": installed_commit_sha,
-                "is_installed": is_installed,
-                "version_source": version_source,
-                # 비활성 브랜치도 has_update는 계산 — 패널에서 표시 여부는 active로 판단
-                "has_update": has_update if active else False,
-                "has_icon": has_icon_cache.get(component_id, False),
-            }
+            state = await self._build_entry_state(item, installed_cache, has_icon_cache)
+            results[state["entry_key"]] = state
 
         return results
+
+    async def _build_entry_state(
+        self,
+        item: dict,
+        installed_cache: dict[str, bool],
+        has_icon_cache: dict[str, bool],
+    ) -> dict:
+        """저장소 한 건(component_id@branch)의 상태를 계산합니다."""
+        repo: str = item["repo"]
+        component_id: str = item["component_id"]
+        branch: str = item.get("branch", "main")
+        active: bool = item.get("active", True)
+        repo_type: str = item.get("repo_type", REPO_TYPE_INTEGRATION)
+        update_mode: str = item.get("update_mode", UPDATE_MODE_RELEASE)
+        # 프론트엔드 카드(plugin)는 소스 브랜치에 빌드물이 없는 경우가
+        # 많아 커밋 추적을 지원하지 않는다. 설정값이 잘못 저장되어
+        # 있더라도(예: 과거 데이터, 수동 편집) 항상 release 모드로
+        # 동작하도록 방어적으로 강제한다.
+        if repo_type == REPO_TYPE_PLUGIN:
+            update_mode = UPDATE_MODE_RELEASE
+        entry_key = make_entry_key(component_id, branch)
+
+        # 설치 여부: 캐시 활용
+        if component_id not in installed_cache:
+            installed_cache[component_id] = await self._check_installed(
+                component_id, repo_type
+            )
+        is_installed = installed_cache[component_id]
+
+        if component_id not in has_icon_cache:
+            has_icon_cache[component_id] = await self._check_has_icon(
+                component_id, repo_type
+            )
+
+        latest = await self._fetch_latest(repo, component_id, branch, update_mode, entry_key)
+
+        installed_version, version_source = await self._resolve_installed_version(
+            component_id, branch, active, repo_type
+        )
+        store_entry = self.store.get_branch(component_id, branch)
+        installed_commit_sha = store_entry.get("installed_commit_sha")
+
+        if version_source == "manifest" and installed_version:
+            await self.store.async_set_branch(
+                component_id, branch, {"installed_version": installed_version}
+            )
+            _LOGGER.debug(
+                "Auto-detected %s@%s v%s from manifest.json — persisted to store",
+                component_id, branch, installed_version,
+            )
+            version_source = "store"
+
+        installed_version, installed_commit_sha, has_update = await self._confirm_installed_state(
+            repo, component_id, branch, repo_type, is_installed,
+            latest, installed_version, installed_commit_sha,
+        )
+
+        # latest가 branch 타입인데 update_mode가 release인 경우
+        # → 릴리즈/태그가 없는 저장소 확인 — config entry에 commit으로 영구 저장
+        # 프론트엔드 카드(plugin)는 커밋 추적을 지원하지 않으므로 이
+        # 자동 전환 대상에서 제외한다 — 릴리즈가 없으면 그냥 설치 불가
+        # 상태(latest.type == "branch")로 남겨두고 사용자가 릴리즈를
+        # 만들 때까지 기다린다.
+        if (
+            repo_type == REPO_TYPE_INTEGRATION
+            and latest
+            and latest.get("type") == "branch"
+            and update_mode == UPDATE_MODE_RELEASE
+        ):
+            _LOGGER.debug(
+                "No release/tag for %s@%s — auto-switching update_mode to commit",
+                component_id, branch,
+            )
+            update_mode = UPDATE_MODE_COMMIT
+            self._switch_to_commit_mode(component_id, branch)
+
+        return {
+            "entry_key": entry_key,
+            "repo": repo,
+            "name": item.get("name", repo),
+            "component_id": component_id,
+            "branch": branch,
+            "active": active,
+            "repo_type": repo_type,
+            "update_mode": update_mode,
+            "latest": latest,
+            "installed_version": installed_version,
+            "installed_commit_sha": installed_commit_sha,
+            "is_installed": is_installed,
+            "version_source": version_source,
+            # 비활성 브랜치도 has_update는 계산 — 패널에서 표시 여부는 active로 판단
+            "has_update": has_update if active else False,
+            "has_icon": has_icon_cache[component_id],
+        }
+
+    async def _check_has_icon(self, component_id: str, repo_type: str) -> bool:
+        """통합구성요소의 brand/icon.png 존재 여부.
+
+        프론트엔드 카드(plugin)에는 해당 개념이 없으므로 디스크 조회를 생략한다.
+        """
+        if repo_type == REPO_TYPE_PLUGIN or not is_valid_component_id(component_id):
+            return False
+        icon_path = self.hass.config.path(
+            "custom_components", component_id, "brand", "icon.png"
+        )
+        return await self.hass.async_add_executor_job(os.path.isfile, icon_path)
+
+    async def _fetch_latest(
+        self,
+        repo: str,
+        component_id: str,
+        branch: str,
+        update_mode: str,
+        entry_key: str,
+    ) -> dict | None:
+        """latest 정보를 조회합니다. 일시적 실패 시 이전 폴링 값을 유지합니다."""
+        try:
+            latest = await self._lookup_latest(repo, component_id, branch, update_mode)
+        except ConfigEntryAuthFailed:
+            raise
+        except Exception as err:
+            _LOGGER.warning("Failed to fetch version info for %s@%s: %s", repo, branch, err)
+            latest = (self.data or {}).get(entry_key, {}).get("latest")
+
+        # resolve_branch_latest/resolve_latest가 예외 없이 None을 반환한
+        # 경우(예: GitHub 서버 일시 장애 503, "Unicorn!" 페이지 등)도
+        # 예외 경로와 동일하게 취급한다. 그렇지 않으면 latest=None으로
+        # 그대로 진행되어 이번 폴링에서만 "정보 없음"이 되고, 자칫
+        # has_update가 잘못된 값(False)으로 계산될 위험이 있다.
+        # 이전 폴링에서 얻은 값을 그대로 유지해 일시적 장애가 상태를
+        # 잘못 덮어쓰지 않도록 한다.
+        if latest is None:
+            latest = (self.data or {}).get(entry_key, {}).get("latest")
+            if latest is not None:
+                _LOGGER.debug(
+                    "%s@%s: latest 조회 실패(일시적) — 이전 값 유지: %s",
+                    component_id, branch,
+                    latest.get("commit_sha", latest.get("version")),
+                )
+        return latest
+
+    async def _lookup_latest(
+        self, repo: str, component_id: str, branch: str, update_mode: str
+    ) -> dict | None:
+        """update_mode에 따라 GitHub에서 latest를 조회합니다 (실패 시 예외 전파).
+
+        - update_mode=release: release → tag → branch 순 (기존 동작)
+        - update_mode=commit: branch HEAD만 조회
+
+        commit 모드는 릴리즈를 아예 조회하지 않으므로, "이 저장소에
+        릴리즈/태그가 있는지"는 패널 UI가 모드 전환 버튼을 보여줄지
+        판단하는 데 별도로 필요하다. 릴리즈 유무는 한 번 확인되면
+        사실상 바뀌지 않는 정보이므로(릴리즈가 생겼다가 전부
+        사라지는 경우는 드묾) store에 캐시해두고, 캐시가 없을 때만
+        (False일 때만) 가볍게 재확인한다 — 매 폴링 API 호출을 피한다.
+        """
+        if update_mode == UPDATE_MODE_COMMIT:
+            latest = await self.github.resolve_branch_latest(repo, component_id, branch)
+            if latest is not None:
+                cached_has_release = self.store.get_branch(component_id, branch).get(
+                    "has_release_or_tag", False
+                )
+                if not cached_has_release:
+                    try:
+                        cached_has_release = await self.github.has_any_release_or_tag(repo)
+                    except Exception as err:
+                        _LOGGER.debug("has_any_release_or_tag failed for %s: %s", repo, err)
+                        cached_has_release = False
+                    if cached_has_release:
+                        await self.store.async_set_branch(
+                            component_id, branch, {"has_release_or_tag": True}
+                        )
+                latest["has_release_or_tag"] = cached_has_release
+            return latest
+
+        latest = await self.github.resolve_latest(repo, component_id, branch)
+        # release 모드에서 release/tag 타입이 나왔다면 릴리즈가
+        # 있다는 게 이미 증명된 것이므로 캐시를 채워둔다
+        # (나중에 commit 모드로 전환해도 재확인이 필요 없도록).
+        if latest is not None and latest.get("type") in ("release", "tag"):
+            await self.store.async_set_branch(
+                component_id, branch, {"has_release_or_tag": True}
+            )
+        return latest
+
+    async def _confirm_installed_state(
+        self,
+        repo: str,
+        component_id: str,
+        branch: str,
+        repo_type: str,
+        is_installed: bool,
+        latest: dict | None,
+        installed_version: str | None,
+        installed_commit_sha: str | None,
+    ) -> tuple[str | None, str | None, bool]:
+        """설치된 SHA/버전을 확정하고 has_update를 계산합니다.
+
+        반환: (installed_version, installed_commit_sha, has_update)
+
+        verify_installed_sha는 custom_components/{component_id}/ 트리를
+        전제로 하므로 통합구성요소(integration) 전용이다. 프론트엔드
+        카드(plugin)는 애초에 커밋 추적을 쓰지 않으므로(latest.type이
+        branch가 될 일이 없도록 release 모드로 강제됨) 검증을 건너뛴다.
+        """
+        is_branch_latest = bool(
+            latest and latest.get("type") == "branch" and latest.get("commit_sha")
+        )
+
+        # 브랜치(커밋 추적) 타입이고 설치는 됐는데 installed_commit_sha가
+        # store에 없는 경우: "현재 remote SHA = 설치된 SHA"로 추측해서
+        # 덮어써버리면 실제 변경 사항을 영원히 놓치게 된다(과거 버그).
+        #
+        # 대신 파일 내용을 직접 비교해 검증을 시도한다(verify_installed_sha).
+        # 로컬 파일과 원격 HEAD의 모든 blob SHA가 일치하면 — 즉 설치된
+        # 파일이 정말로 HEAD와 동일하면 — 그때만 SHA를 안전하게 확정한다.
+        # 검증에 실패하거나 다르면 "알 수 없음" 상태를 유지하고
+        # has_update=True로 표시해 사용자가 재설치하도록 유도한다.
+        sha_unknown_but_installed = bool(
+            repo_type == REPO_TYPE_INTEGRATION
+            and is_installed
+            and installed_version
+            and not installed_commit_sha
+            and is_branch_latest
+        )
+        if sha_unknown_but_installed:
+            confirmed = await self._confirm_head_sha(
+                repo, component_id, branch, latest, installed_version, "verify_installed_sha"
+            )
+            if confirmed:
+                installed_commit_sha, installed_version = confirmed
+                sha_unknown_but_installed = False
+
+        has_update = self._compute_has_update(latest, installed_version, installed_commit_sha)
+        if sha_unknown_but_installed:
+            has_update = True
+            _LOGGER.debug(
+                "%s@%s: installed_commit_sha unknown and could not be verified — "
+                "flagging has_update so a reinstall can record the correct SHA",
+                component_id, branch,
+            )
+
+        # 방법 A: SHA가 있는데 has_update=True로 나온 경우에도 verify 재시도.
+        # HACS 등 외부 도구가 Private HACS store를 우회해 파일을 직접
+        # 교체했을 수 있다 — store에 기록된 installed_commit_sha는 이전
+        # 버전 그대로지만, 실제 디스크 파일은 이미 최신 HEAD와 동일할 수 있다.
+        # 검증이 성공하면 store를 최신 SHA로 갱신하고 has_update를 False로
+        # 전환한다. 검증 실패 시에는 has_update=True를 유지한다.
+        if (
+            repo_type == REPO_TYPE_INTEGRATION
+            and has_update
+            and not sha_unknown_but_installed
+            and installed_commit_sha          # 기존 SHA가 있고
+            and is_branch_latest
+            and latest["commit_sha"] != installed_commit_sha
+        ):
+            confirmed = await self._confirm_head_sha(
+                repo, component_id, branch, latest, installed_version,
+                "verify_installed_sha (external-update check)",
+            )
+            if confirmed:
+                installed_commit_sha, installed_version = confirmed
+                has_update = False
+
+        return installed_version, installed_commit_sha, has_update
+
+    async def _confirm_head_sha(
+        self,
+        repo: str,
+        component_id: str,
+        branch: str,
+        latest: dict,
+        installed_version: str | None,
+        reason: str,
+    ) -> tuple[str, str | None] | None:
+        """설치 파일이 원격 HEAD와 일치하는지 검증하고, 일치하면 store에 확정합니다.
+
+        일치하면 (HEAD sha, 버전)을 반환한다. 버전은 원격 manifest 버전이 있으면 그
+        값이고(SHA뿐 아니라 버전도 갱신해야 패널/알림에 이전 값이 남지 않는다),
+        없으면 기존 installed_version이다. 불일치하거나 검증이 실패(예외 포함)하면
+        store를 건드리지 않고 None을 반환한다.
+        """
+        head_sha = latest["commit_sha"]
+        try:
+            verified = await self.github.verify_installed_sha(
+                self.hass, repo, component_id, head_sha
+            )
+        except Exception as err:
+            _LOGGER.debug("%s failed for %s@%s: %s", reason, component_id, branch, err)
+            return None
+        if not verified:
+            return None
+
+        update_data: dict = {"installed_commit_sha": head_sha}
+        new_manifest_version = latest.get("remote_manifest_version")
+        if new_manifest_version:
+            installed_version = new_manifest_version
+            update_data["installed_version"] = installed_version
+        await self.store.async_set_branch(component_id, branch, update_data)
+        _LOGGER.debug(
+            "Verified installed files match %s@%s HEAD (%s) — confirmed SHA %s (version: %s)",
+            component_id, branch, reason, head_sha[:7], installed_version,
+        )
+        return head_sha, installed_version
+
+    def _switch_to_commit_mode(self, component_id: str, branch: str) -> None:
+        """릴리즈/태그가 없는 저장소를 commit 모드로 영구 전환합니다.
+
+        repos 리스트와 config entry 모두 갱신한다 (재시작 후에도 유지).
+        """
+        for r in self.repos:
+            if r["component_id"] == component_id and r.get("branch", "main") == branch:
+                r["update_mode"] = UPDATE_MODE_COMMIT
+                break
+        entries = self.hass.config_entries.async_entries(DOMAIN)
+        if entries:
+            entry = entries[0]
+            updated_repos = [
+                {**r, "update_mode": UPDATE_MODE_COMMIT}
+                if r["component_id"] == component_id and r.get("branch", "main") == branch
+                else r
+                for r in entry.data.get(CONF_REPOS, [])
+            ]
+            self.hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_REPOS: updated_repos}
+            )
 
     # ------------------------------------------------------------------
     # Update detection
