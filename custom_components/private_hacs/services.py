@@ -194,6 +194,11 @@ def async_unregister_services(hass: HomeAssistant) -> None:
 # ------------------------------------------------------------------
 
 def _get_entry(hass: HomeAssistant) -> ConfigEntry | None:
+    """Private HACS의 config entry를 돌려줍니다.
+
+    config flow가 unique_id=DOMAIN으로 단일 인스턴스만 허용하므로(중복 설정은
+    abort) entry는 최대 하나이고, 첫 번째 entry를 대상으로 한다.
+    """
     entries = hass.config_entries.async_entries(DOMAIN)
     return entries[0] if entries else None
 
@@ -204,7 +209,8 @@ def _get_entry_data(hass: HomeAssistant, entry: ConfigEntry | None = None) -> di
     entry를 생략하면 _get_entry()가 돌려주는 entry를 기준으로 한다. 이렇게
     해서 entry와 entry_data가 항상 같은 config entry를 가리킨다.
     """
-    entry = entry or _get_entry(hass)
+    if entry is None:
+        entry = _get_entry(hass)
     if entry is None:
         return None
     return hass.data.get(DOMAIN, {}).get(entry.entry_id)
@@ -237,6 +243,16 @@ def _save_repos(
     if entry_data:
         entry_data["coordinator"].repos = new_repos
     return entry_data
+
+
+def _drop_coordinator_data(coordinator, *entry_keys: str) -> None:
+    """coordinator.data에서 항목을 즉시 제거합니다 (없는 키는 무시).
+
+    리스너 갱신은 호출 측이 결정한다(뒤이어 refresh를 하는 경우 등).
+    """
+    if coordinator.data:
+        for entry_key in entry_keys:
+            coordinator.data.pop(entry_key, None)
 
 
 def _patch_coordinator_data(coordinator, patches: dict[str, dict]) -> None:
@@ -658,8 +674,7 @@ async def _do_remove_repo(hass: HomeAssistant, component_id: str, branch: str) -
         coordinator = ed["coordinator"]
 
         entry_key = make_entry_key(component_id, branch)
-        if coordinator.data:
-            coordinator.data.pop(entry_key, None)
+        _drop_coordinator_data(coordinator, entry_key)
         # 자동 활성화 시 coordinator.data에도 즉시 반영
         patches = (
             {make_entry_key(component_id, auto_activate_branch): {"active": True}}
@@ -832,8 +847,7 @@ async def _do_change_branch(
         await store.async_remove_branch(component_id, new_branch)
 
         coordinator = ed["coordinator"]
-        if coordinator.data:
-            coordinator.data.pop(old_entry_key, None)
+        _drop_coordinator_data(coordinator, old_entry_key)
 
         old_entity = ed.get("update_entities", {}).get(old_entry_key)
         if old_entity:

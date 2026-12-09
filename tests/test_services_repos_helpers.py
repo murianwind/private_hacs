@@ -4,7 +4,7 @@ services.py의 저장소 목록 저장/반영 헬퍼와 entry_id 기준 조회 �
 """
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
@@ -12,6 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 from conftest import make_github_client, make_hass, make_hass_for_services, make_repo_item, make_store
 from custom_components.private_hacs import services
 from custom_components.private_hacs.const import CONF_REPOS, DOMAIN
+from custom_components.private_hacs.coordinator import make_entry_key
 
 
 def _entry(entry_id: str, repos: list[dict] | None = None):
@@ -174,3 +175,142 @@ class TestPatchCoordinatorData:
         services._patch_coordinator_data(coord, {"a@main": {"active": False}})
 
         coord.async_update_listeners.assert_called_once_with()
+
+
+class TestFalsyEntry:
+    def test_given_falsy_entry__when_get_entry_data__then_still_used(self):
+        """
+        Given: bool()이 False인 entry 객체를 명시적으로 넘김
+        When:  _get_entry_data(hass, entry)
+        Then:  `entry or ...`처럼 truthiness로 건너뛰지 않고 그 entry를 사용한다
+        """
+        class FalsyEntry:
+            entry_id = "mine"
+
+            def __bool__(self):
+                return False
+
+        hass = make_hass()
+        hass.config_entries.async_entries = MagicMock(return_value=[_entry("other")])
+        hass.data[DOMAIN] = {"mine": {"id": "mine"}, "other": {"id": "other"}}
+
+        assert services._get_entry_data(hass, FalsyEntry()) == {"id": "mine"}
+
+
+class TestDropCoordinatorData:
+    def test_given_keys__when_drop__then_removed_without_listener_call(self):
+        """
+        Given: coordinator.data에 두 키
+        When:  _drop_coordinator_data(존재하는 키와 없는 키)
+        Then:  존재하는 키만 제거하고 예외가 없다 (리스너는 호출하지 않는다 — 호출 측이 결정)
+        """
+        coord = MagicMock()
+        coord.data = {"a@main": {}, "b@main": {}}
+
+        services._drop_coordinator_data(coord, "a@main", "zzz@main")
+
+        assert coord.data == {"b@main": {}}
+        coord.async_update_listeners.assert_not_called()
+
+    def test_given_no_data__when_drop__then_no_error(self):
+        coord = MagicMock()
+        coord.data = None
+
+        services._drop_coordinator_data(coord, "a@main")
+
+
+class TestServiceLevelReflection:
+    @pytest.mark.asyncio
+    async def test_given_toggle_activate__when_called__then_all_sibling_data_reflected_and_listeners_once(self):
+        """
+        Given: main(활성) + test(비활성), 다른 component는 별도
+        When:  _do_toggle_branch(test, active=True)
+        Then:  coordinator.data의 main/test active가 즉시 바뀌고 리스너는 한 번, 다른 component는 그대로
+        """
+        repos = [
+            make_repo_item(branch="main", active=True),
+            make_repo_item(branch="test", active=False),
+            make_repo_item(component_id="other", repo="o/other", branch="main", active=True),
+        ]
+        data = {
+            make_entry_key("private_hacs", "main"): {"active": True},
+            make_entry_key("private_hacs", "test"): {"active": False},
+            make_entry_key("other", "main"): {"active": True},
+        }
+        hass, _entry_, _ed, coord = make_hass_for_services(
+            repos, make_store(), make_github_client(), None, data
+        )
+
+        await services._do_toggle_branch(hass, "private_hacs", "test", True)
+
+        assert coord.data[make_entry_key("private_hacs", "main")]["active"] is False
+        assert coord.data[make_entry_key("private_hacs", "test")]["active"] is True
+        assert coord.data[make_entry_key("other", "main")]["active"] is True
+        coord.async_update_listeners.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_given_remove_active_branch_without_data__when_called__then_no_error_and_listeners_notified(self):
+        """
+        Given: 활성 브랜치를 삭제하면 형제 1개가 자동 활성화되는 구성, coordinator.data는 None
+        When:  _do_remove_repo
+        Then:  예외 없이 config entry가 갱신되고 리스너가 호출된다
+        """
+        repos = [
+            make_repo_item(branch="main", active=True),
+            make_repo_item(branch="test", active=False),
+        ]
+        hass, entry, _ed, coord = make_hass_for_services(
+            repos, make_store(), make_github_client()
+        )
+        coord.data = None
+
+        with patch("custom_components.private_hacs.services.er"):
+            await services._do_remove_repo(hass, "private_hacs", "main")
+
+        remaining = entry.data[CONF_REPOS]
+        assert [(r["branch"], r["active"]) for r in remaining] == [("test", True)]
+        coord.async_update_listeners.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_given_remove_with_auto_activate__when_called__then_sibling_data_reflected(self):
+        """
+        Given: 활성 main 삭제 시 test가 자동 활성화되는 구성
+        When:  _do_remove_repo
+        Then:  coordinator.data에서 main은 제거되고 test는 active=True로 즉시 반영된다
+        """
+        repos = [
+            make_repo_item(branch="main", active=True),
+            make_repo_item(branch="test", active=False),
+        ]
+        data = {
+            make_entry_key("private_hacs", "main"): {"active": True},
+            make_entry_key("private_hacs", "test"): {"active": False},
+        }
+        hass, _entry_, _ed, coord = make_hass_for_services(
+            repos, make_store(), make_github_client(), None, data
+        )
+
+        with patch("custom_components.private_hacs.services.er"):
+            await services._do_remove_repo(hass, "private_hacs", "main")
+
+        assert list(coord.data) == [make_entry_key("private_hacs", "test")]
+        assert coord.data[make_entry_key("private_hacs", "test")]["active"] is True
+
+    @pytest.mark.asyncio
+    async def test_given_only_other_entry_data__when_refresh_and_require__then_noop_and_error(self):
+        """
+        Given: entry는 있으나 hass.data에는 다른 entry의 데이터만 있음
+        When:  _do_refresh / _require_entry_data
+        Then:  다른 entry의 coordinator를 건드리지 않고 no-op / HomeAssistantError
+        """
+        hass = make_hass()
+        hass.config_entries.async_entries = MagicMock(return_value=[_entry("mine")])
+        other_coord = MagicMock()
+        other_coord.async_refresh = AsyncMock()
+        hass.data[DOMAIN] = {"other": {"coordinator": other_coord}}
+
+        await services._do_refresh(hass)
+
+        other_coord.async_refresh.assert_not_awaited()
+        with pytest.raises(HomeAssistantError, match="로드되지 않았습니다"):
+            services._require_entry_data(hass)
