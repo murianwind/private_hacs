@@ -78,6 +78,8 @@ class PrivateHacsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # 오래된 HA에서도 동작하도록 _get_reauth_entry/data_updates 대신
                 # context의 entry_id와 data 전체 교체를 쓴다.
                 entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+                if entry is None:
+                    return self.async_abort(reason="reauth_entry_missing")
                 return self.async_update_reload_and_abort(
                     entry,
                     data={**entry.data, CONF_GITHUB_TOKEN: token},

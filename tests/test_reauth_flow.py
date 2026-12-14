@@ -178,6 +178,28 @@ class TestReauthFlow:
 
         assert result["errors"] == {CONF_GITHUB_TOKEN: "token_required"}
 
+    async def test_given_entry_removed_during_reauth__when_token_submitted__then_aborts(
+        self, hass, entry
+    ):
+        """
+        Given: 재인증 폼이 떠 있는 동안 entry가 사라졌다
+               (최신 HA는 entry 삭제 시 플로우를 함께 닫지만, 그렇지 않은
+               버전에서는 제출 시점에 entry를 찾지 못할 수 있다)
+        When:  유효한 토큰을 제출한다
+        Then:  예외 없이 reauth_entry_missing 사유로 끝난다
+        """
+        result = await _start_reauth(hass, entry)
+
+        with _validator(True), patch.object(
+            hass.config_entries, "async_get_entry", return_value=None
+        ):
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONF_GITHUB_TOKEN: "new"}
+            )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reauth_entry_missing"
+
 
 class TestTranslations:
 
