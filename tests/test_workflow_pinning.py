@@ -13,7 +13,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).parent.parent
-HACS_WORKFLOW = ROOT / ".github" / "workflows" / "hacs.yml"
+WORKFLOWS = ROOT / ".github" / "workflows"
 DEPENDABOT = ROOT / ".github" / "dependabot.yml"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 
@@ -30,13 +30,18 @@ def _uses(workflow: Path) -> list[str]:
 
 class TestHacsActionPinned:
 
-    def test_given_hacs_workflow__when_read_hacs_action__then_pinned_to_commit_sha(self):
+    def test_given_all_workflows__when_read_hacs_action__then_pinned_to_commit_sha(self):
         """
-        Given: HACS 검증 워크플로
-        When:  hacs/action 참조를 읽는다
-        Then:  브랜치가 아닌 40자리 커밋 SHA로 고정돼 있다
+        Given: 저장소의 모든 워크플로
+        When:  hacs/action 참조를 모두 읽는다
+        Then:  어느 파일에서든 브랜치가 아닌 40자리 커밋 SHA로 고정돼 있다
         """
-        refs = [u.split("@", 1)[1] for u in _uses(HACS_WORKFLOW) if u.startswith("hacs/action@")]
+        refs = [
+            u.split("@", 1)[1]
+            for workflow in sorted(WORKFLOWS.glob("*.y*ml"))
+            for u in _uses(workflow)
+            if u.startswith("hacs/action@")
+        ]
 
         assert refs, "hacs/action 단계가 없다"
         assert all(SHA_RE.fullmatch(ref) for ref in refs), refs
