@@ -750,7 +750,7 @@ async function loadData() {
   try { repos = await fetchRepos(); }
   catch (err) {
     toast('데이터 로드 실패: ' + err.message, 'error', 8000);
-    $el('repoGrid').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>데이터를 불러오지 못했습니다.<br>' + err.message + '</p></div>';
+    $el('repoGrid').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>데이터를 불러오지 못했습니다.<br>' + esc(err.message) + '</p></div>';
     return;
   }
   $el('stats').style.display = 'grid';
@@ -1366,7 +1366,7 @@ async function openReadmeModal(repoUrl, name) {
     const content = ((res.result && res.result.response) || res.response || res.result || {}).content || 'README 내용이 없습니다.';
     $el('readmeContent').innerHTML = renderMarkdownSafe(content);
   } catch (err) {
-    $el('readmeContent').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>' + err.message + '</p></div>';
+    $el('readmeContent').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>' + esc(err.message) + '</p></div>';
   }
 }
 function closeReadmeModal() { $el('readmeModal').classList.remove('open'); }
@@ -1593,7 +1593,12 @@ function toast(msg, type, duration) {
   const icons = { success: '✅', error: '❌', info: 'ℹ️', warning: '⚠️' };
   const el = document.createElement('div');
   el.className = 'toast ' + type;
-  el.innerHTML = '<span>' + (icons[type]||'') + '</span><span>' + msg + '</span>';
+  // msg는 서버/네트워크 오류 메시지일 수 있으므로 HTML로 해석하지 않고 텍스트로 넣는다.
+  const icon = document.createElement('span');
+  icon.textContent = icons[type] || '';
+  const text = document.createElement('span');
+  text.textContent = msg;
+  el.append(icon, text);
   $el('toastContainer').appendChild(el);
   setTimeout(() => el.remove(), duration);
 }
@@ -1609,7 +1614,7 @@ if (!window._privateHacsKeydown) {
   try { await connectWS(); await loadData(); }
   catch (err) {
     $el('repoGrid').innerHTML = '<div class="empty"><div class="empty-icon">🔌</div>'
-      + '<p>' + err.message + '<br><button class="btn btn-primary btn-sm" style="margin-top:12px" onclick="location.reload()">새로고침</button></p></div>';
+      + '<p>' + esc(err.message) + '<br><button class="btn btn-primary btn-sm" style="margin-top:12px" onclick="location.reload()">새로고침</button></p></div>';
   }
 })();
 </script>

@@ -90,7 +90,10 @@ if (!customElements.get('private-hacs-panel')) {
           }, 150);
         }
       } catch(err) {
-        this.innerHTML = '<p style="color:red;padding:24px">로드 실패: ' + err.message + '</p>';
+        const p = document.createElement('p');
+        p.style.cssText = 'color:red;padding:24px';
+        p.textContent = '로드 실패: ' + err.message;
+        this.replaceChildren(p);
       }
     }
   });
