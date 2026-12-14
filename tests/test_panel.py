@@ -1,6 +1,6 @@
 """
 tests/test_panel.py
-panel.py — 프론트엔드 정적 자산(panel.js, marked.min.js) 생성/복구 로직 테스트.
+panel.py — 프론트엔드 정적 자산(panel.js) 생성/복구 로직 테스트.
 
 핵심 시나리오: Private HACS가 자기 자신을 재설치하면
 custom_components/private_hacs/ 전체가 git 저장소 내용으로 교체되어
@@ -97,8 +97,7 @@ class TestAsyncEnsureFrontendAssets:
         fake_panel_dir = str(tmp_path / "frontend")
         fake_js_dir = os.path.join(fake_panel_dir, "js")
 
-        with patch("custom_components.private_hacs.panel.os.path.dirname", return_value=str(tmp_path)), \
-             patch("custom_components.private_hacs.panel._async_ensure_marked_js", AsyncMock()):
+        with patch("custom_components.private_hacs.panel.os.path.dirname", return_value=str(tmp_path)):
             await async_ensure_frontend_assets(hass)
 
         # frontend/js/panel.js가 생성되었어야 함
@@ -118,8 +117,7 @@ class TestAsyncEnsureFrontendAssets:
         """
         hass = _make_hass_with_tmp_dir(tmp_path)
 
-        with patch("custom_components.private_hacs.panel.os.path.dirname", return_value=str(tmp_path)), \
-             patch("custom_components.private_hacs.panel._async_ensure_marked_js", AsyncMock()):
+        with patch("custom_components.private_hacs.panel.os.path.dirname", return_value=str(tmp_path)):
             await async_ensure_frontend_assets(hass)
             await async_ensure_frontend_assets(hass)
             await async_ensure_frontend_assets(hass)

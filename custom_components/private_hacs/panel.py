@@ -9,7 +9,6 @@ from homeassistant.components.frontend import async_remove_panel as frontend_rem
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.panel_custom import async_register_panel
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import PANEL_ICON, PANEL_TITLE, PANEL_URL
 
@@ -93,29 +92,17 @@ if (!customElements.get('private-hacs-panel')) {
 }
 """
 
-async def _async_ensure_marked_js(hass: HomeAssistant, js_dir: str) -> None:
-    """라이브러리 파일이 없으면 HA 공용 세션으로 다운로드합니다."""
-    target = os.path.join(js_dir, "marked.min.js")
-    if await hass.async_add_executor_job(os.path.exists, target):
-        return
-    url = "https://cdn.jsdelivr.net/npm/marked/marked.min.js"
-    _LOGGER.info("Private HACS: Downloading dependency marked.min.js...")
+def _remove_legacy_marked_sync(js_dir: str) -> None:
+    """이전 버전이 CDN에서 받아 둔(버전·무결성 미검증) marked.min.js를 지웁니다.
+
+    marked는 이제 저장소에 포함된 고정 버전(marked.umd.js)만 사용합니다.
+    """
     try:
-        session = async_get_clientsession(hass)
-        async with session.get(url, timeout=15) as resp:
-            if resp.status == 200:
-                content = await resp.read()
-                def _write() -> None:
-                    with open(target, "wb") as f:
-                        f.write(content)
-                await hass.async_add_executor_job(_write)
-                _LOGGER.info("Private HACS: Successfully downloaded marked.min.js")
-            else:
-                _LOGGER.warning(
-                    "Private HACS: Failed to download marked.min.js — HTTP %s", resp.status
-                )
-    except Exception as err:
-        _LOGGER.error("Error downloading marked.min.js: %s", err)
+        os.remove(os.path.join(js_dir, "marked.min.js"))
+    except FileNotFoundError:
+        pass
+    except OSError as err:
+        _LOGGER.warning("Private HACS: 이전 marked.min.js 삭제 실패: %s", err)
 
 
 def _write_panel_js_sync(path: str) -> None:
@@ -129,11 +116,11 @@ def _write_panel_js_sync(path: str) -> None:
 
 async def async_ensure_frontend_assets(hass: HomeAssistant) -> None:
     """
-    frontend/js/panel.js, marked.min.js를 생성/복구합니다.
+    frontend/js/panel.js를 생성/복구하고, 예전 런타임 다운로드 marked.min.js를 정리합니다.
 
     Private HACS가 자기 자신(component_id == DOMAIN)을 재설치하면
     download_and_install이 custom_components/private_hacs/ 전체를
-    git 저장소 내용으로 덮어씁니다. 이 런타임 생성 파일들은 git
+    git 저장소 내용으로 덮어씁니다. 런타임 생성 파일(panel.js)은 git
     저장소에 포함되어 있지 않으므로 그 과정에서 함께 삭제됩니다.
 
     async_setup_panel()의 정적 경로/사이드바 패널 등록은 hass당 1회만
@@ -146,7 +133,7 @@ async def async_ensure_frontend_assets(hass: HomeAssistant) -> None:
     js_dir = os.path.join(panel_dir, "js")
     await hass.async_add_executor_job(os.makedirs, js_dir, 0o777, True)
 
-    await _async_ensure_marked_js(hass, js_dir)
+    await hass.async_add_executor_job(_remove_legacy_marked_sync, js_dir)
 
     await hass.async_add_executor_job(
         _write_panel_js_sync, os.path.join(js_dir, "panel.js")

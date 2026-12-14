@@ -44,6 +44,7 @@ ESC = re.search(r"function esc\(s\) \{.*?\n\}\n", HTML, re.S).group(0)
 OPTIONS = re.search(r"const README_SANITIZE_OPTIONS = \{.*?\n\};\n", HTML, re.S).group(0)
 RENDER = re.search(r"function renderMarkdownSafe\(content\) \{.*?\n\}\n", HTML, re.S).group(0)
 PURIFY = (ROOT / "js" / "purify.min.js").read_text(encoding="utf-8")
+MARKED_REAL = (ROOT / "js" / "marked.umd.js").read_text(encoding="utf-8")
 MARKED_STUB = "window.marked = { parse: function(s) { return s; }, setOptions: function() {} };"
 
 SCRIPT_PAYLOAD = """
@@ -67,7 +68,7 @@ with sync_playwright() as p:
     for name, case in job["cases"].items():
         page = browser.new_page()
         page.set_content("<div id=o></div>")
-        page.add_script_tag(content=job["marked_stub"])
+        page.add_script_tag(content=job["marked_real"] if case.get("real_marked") else job["marked_stub"])
         if case["with_purify"]:
             page.add_script_tag(content=job["purify"])
         page.add_script_tag(content=job["render"])
@@ -98,7 +99,9 @@ MEDIA = (
     '<dialog open>가짜 대화상자</dialog>'
 )
 TASKLIST = '<ul><li><input type="checkbox" disabled> 할 일</li></ul>'
+REAL_MD = "# 제목\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n**굵게** <img src=x onerror=\"window.__pwned_img=1\">\n"
 CASES = {
+    "real_marked": {"markdown": REAL_MD, "with_purify": True, "real_marked": True},
     "media": {"markdown": MEDIA, "with_purify": True},
     "tasklist": {"markdown": TASKLIST, "with_purify": True},
     "script": {"markdown": SCRIPT_PAYLOAD, "with_purify": True},
@@ -114,6 +117,7 @@ def rendered():
     job = {
         "chrome": CHROME,
         "marked_stub": MARKED_STUB,
+        "marked_real": MARKED_REAL,
         "purify": PURIFY,
         "render": ESC + OPTIONS + RENDER,
         "flags": FLAGS,
@@ -183,6 +187,19 @@ class TestReadmeSanitizeInBrowser:
         for tag in ("<h1", "<table", "<a ", "<img", "<pre", "<code", "<li", "<strong"):
             assert tag in html, tag
         assert 'href="https://example.com"' in html
+
+    def test_given_vendored_marked__when_rendered__then_markdown_converted_and_img_onerror_stripped(self, rendered):
+        """
+        Given: 포함된 실제 marked 번들과 DOMPurify, 마크다운 + 악성 <img onerror>
+        When:  renderMarkdownSafe로 렌더링
+        Then:  마크다운(제목/표/굵게)은 변환되고 스크립트는 실행되지 않는다
+        """
+        case = rendered["real_marked"]
+
+        for tag in ("<h1", "<table", "<strong"):
+            assert tag in case["html"], tag
+        assert "onerror" not in case["html"]
+        assert case["flags"] == {f: 0 for f in FLAGS}
 
     def test_given_purify_not_loaded__when_rendered__then_escaped_text_only(self, rendered):
         """

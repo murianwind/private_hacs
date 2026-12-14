@@ -458,7 +458,7 @@ async def _do_install(
     if repo_type == REPO_TYPE_INTEGRATION and component_id == DOMAIN:
         # Private HACS가 자기 자신을 재설치하면 download_and_install이
         # custom_components/private_hacs/ 전체를 git 저장소 내용으로
-        # 덮어쓴다. frontend/js/panel.js, marked.min.js는 git 저장소에
+        # 덮어쓴다. frontend/js/panel.js는 git 저장소에
         # 없는 런타임 생성 파일이라 이 과정에서 함께 삭제되고, 원래는
         # HA 재시작 시 async_setup_panel()이 다시 호출될 때만 복구됐다.
         # 재시작 없이도 패널이 계속 동작하도록 여기서 즉시 재생성한다.
