@@ -978,11 +978,18 @@ function esc(s) {
 
 // README는 등록된 외부 저장소가 정하는 내용이다. marked는 raw HTML(<img onerror> 등)을
 // 그대로 통과시키므로, 반드시 DOMPurify로 sanitize한 결과만 DOM에 넣는다.
-// 라이브러리가 로드되지 않았다면 HTML로 해석하지 않고 이스케이프한 텍스트로 보여준다.
+// 이 패널은 Shadow DOM 없이 삽입되므로 스크립트뿐 아니라 UI 변조(전역 <style>, 가짜 입력
+// 폼, 패널 CSS 클래스를 재사용한 오버레이)도 막는다. 라이브러리가 로드되지 않았다면
+// HTML로 해석하지 않고 이스케이프한 텍스트로 보여준다.
+const README_SANITIZE_OPTIONS = {
+  FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'optgroup'],
+  FORBID_ATTR: ['style', 'class', 'id', 'name'],
+};
 function renderMarkdownSafe(content) {
   if (window.marked && typeof marked.parse === 'function' && window.DOMPurify) {
     marked.setOptions({ gfm: true, breaks: true });
-    return '<div class="markdown-body">' + DOMPurify.sanitize(marked.parse(content)) + '</div>';
+    const safe = DOMPurify.sanitize(marked.parse(content), README_SANITIZE_OPTIONS);
+    return '<div class="markdown-body">' + safe + '</div>';
   }
   return '<pre style="white-space:pre-wrap">' + esc(content) + '</pre>';
 }

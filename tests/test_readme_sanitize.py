@@ -13,9 +13,12 @@ ROOT = Path(__file__).parent.parent / "custom_components" / "private_hacs" / "fr
 PANEL = ROOT / "panel.html"
 PURIFY = ROOT / "js" / "purify.min.js"
 
-# npm dompurify@3.5.1 dist/purify.min.js (tarball integrity는 npm 레지스트리 기록과 대조해 확인)
+# npm dompurify@3.5.1 의 dist/purify.min.js에서 마지막 줄의 소스맵 참조
+# (`//# sourceMappingURL=purify.min.js.map`, 맵 파일을 포함하지 않아 404가 난다)만 지운 파일.
+# 재현: `npm pack dompurify@3.5.1` → dist/purify.min.js의 마지막 줄 삭제 → sha256.
+# (tarball integrity는 npm 레지스트리 기록과 대조해 확인했다)
 PURIFY_VERSION = "3.5.1"
-PURIFY_SHA256 = "a13be6d8a4a810f42894a3112b219d642e403146100afee22d923a0ae9476d64"
+PURIFY_SHA256 = "e2b2eb392a362df483ef5e198d55357c566c9e201091e05d84bd60547edd2f35"
 
 
 def _html() -> str:
@@ -54,17 +57,27 @@ class TestVendoredDomPurify:
         digest = hashlib.sha256(PURIFY.read_bytes()).hexdigest()
         assert digest == PURIFY_SHA256
 
-    def test_given_panel__when_read_head__then_purify_loaded_before_inline_script(self):
+    def test_given_vendored_purify__when_read__then_no_dangling_sourcemap_reference(self):
         """
-        Given: panel.html
-        When:  스크립트 태그 순서를 본다
-        Then:  purify.min.js가 인라인 스크립트보다 먼저 로드된다
+        Given: 포함된 purify.min.js
+        When:  소스맵 참조를 찾는다
+        Then:  없다 (맵 파일을 포함하지 않으므로 개발자 도구에서 404가 나면 안 된다)
         """
-        html = _html()
-        tag = html.find('src="/private_hacs_panel/js/purify.min.js"')
-        inline = html.find("<script>")
-        assert tag != -1, "purify 로드 태그가 없다"
-        assert inline == -1 or tag < inline
+        assert "sourceMappingURL" not in PURIFY.read_text(encoding="utf-8")
+
+    def test_given_panel__when_loaded_by_panel_loader__then_purify_script_is_picked_up(self):
+        """
+        Given: panel.html과 panel.py가 쓰는 스크립트 추출 정규식
+        When:  패널 로더가 하는 것처럼 <script> 태그를 추출한다
+        Then:  purify.min.js가 추출 대상에 있다
+
+        panel.py의 로더는 이 태그들을 document.head에 동적으로 추가하므로 src 스크립트의
+        실행 순서는 보장되지 않는다. 그래서 순서에 기대지 않고 renderMarkdownSafe가 호출
+        시점에 window.DOMPurify를 검사하고, 없으면 텍스트로 대체한다(아래 폴백 테스트).
+        """
+        scripts = re.findall(r"<script\b([^>]*)>([\s\S]*?)</script>", _html(), re.I)
+        srcs = [m.group(1) for a, _ in scripts if (m := re.search(r"src=[\"']([^\"']+)[\"']", a))]
+        assert "/private_hacs_panel/js/purify.min.js" in srcs
 
 
 class TestReadmeRendering:
@@ -107,3 +120,25 @@ class TestReadmeRendering:
         body = _function_body(_html(), "openReadmeModal")
         assert "renderMarkdownSafe(" in body
         assert "marked." not in body
+
+
+class TestSanitizeOptions:
+    def test_given_safe_renderer__when_read__then_ui_redress_tags_and_attrs_forbidden(self):
+        """
+        Given: renderMarkdownSafe
+        When:  sanitize 옵션을 본다
+        Then:  <style>/<form>/<input> 등 폼 요소와 style/class/id 속성을 금지한다
+               (패널은 Shadow DOM 없이 삽입되므로 UI 변조·피싱에 쓰일 수 있다)
+        """
+        html = _html()
+        assert re.search(
+            r"DOMPurify\.sanitize\([^;]*README_SANITIZE_OPTIONS\)",
+            _function_body(html, "renderMarkdownSafe"),
+        ), "sanitize 호출이 옵션을 쓰지 않는다"
+        forbid_tags = re.search(r"FORBID_TAGS:\s*\[([^\]]*)\]", html)
+        forbid_attr = re.search(r"FORBID_ATTR:\s*\[([^\]]*)\]", html)
+        assert forbid_tags and forbid_attr, "sanitize 옵션이 없다"
+        for tag in ("style", "form", "input", "button", "textarea", "select", "option"):
+            assert f"'{tag}'" in forbid_tags.group(1), tag
+        for attr in ("style", "class", "id", "name"):
+            assert f"'{attr}'" in forbid_attr.group(1), attr
