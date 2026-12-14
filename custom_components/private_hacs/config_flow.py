@@ -9,13 +9,28 @@ import aiohttp
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import CONF_GITHUB_TOKEN, CONF_REPOS, DOMAIN
-from .github import GitHubClient
+from .github import GitHubApiError, GitHubClient
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def _async_validate_token(hass: HomeAssistant, token: str) -> dict[str, str]:
+    """토큰을 검증해 폼 오류를 돌려준다 (문제가 없으면 빈 dict).
+
+    토큰이 틀렸으면 invalid_token, GitHub에 닿지 못했거나 GitHub가
+    정상 응답을 주지 못했으면 cannot_connect다.
+    """
+    client = GitHubClient(token=token, session=async_get_clientsession(hass))
+    try:
+        valid = await client.validate_token()
+    except (aiohttp.ClientError, TimeoutError, GitHubApiError) as err:
+        _LOGGER.warning("Could not reach GitHub to validate the token: %s", err)
+        return {"base": "cannot_connect"}
+    return {} if valid else {CONF_GITHUB_TOKEN: "invalid_token"}
 
 
 class PrivateHacsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -30,10 +45,7 @@ class PrivateHacsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             token = user_input.get(CONF_GITHUB_TOKEN, "").strip()
 
             if token:
-                session = async_get_clientsession(self.hass)
-                client = GitHubClient(token=token, session=session)
-                if not await client.validate_token():
-                    errors[CONF_GITHUB_TOKEN] = "invalid_token"
+                errors = await _async_validate_token(self.hass, token)
 
             if not errors:
                 await self.async_set_unique_id(DOMAIN)
@@ -72,7 +84,7 @@ class PrivateHacsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not token:
                 errors[CONF_GITHUB_TOKEN] = "token_required"
             else:
-                errors = await self._async_validate_reauth_token(token)
+                errors = await _async_validate_token(self.hass, token)
 
             if not errors:
                 # 오래된 HA에서도 동작하도록 _get_reauth_entry/data_updates 대신
@@ -90,17 +102,6 @@ class PrivateHacsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({vol.Required(CONF_GITHUB_TOKEN): str}),
             errors=errors,
         )
-
-    async def _async_validate_reauth_token(self, token: str) -> dict[str, str]:
-        """재인증 토큰을 검증해 폼 오류를 돌려준다 (문제가 없으면 빈 dict)."""
-        session = async_get_clientsession(self.hass)
-        client = GitHubClient(token=token, session=session)
-        try:
-            valid = await client.validate_token()
-        except (aiohttp.ClientError, TimeoutError) as err:
-            _LOGGER.warning("Could not reach GitHub to validate the token: %s", err)
-            return {"base": "cannot_connect"}
-        return {} if valid else {CONF_GITHUB_TOKEN: "invalid_token"}
 
     @staticmethod
     @callback
@@ -124,10 +125,7 @@ class PrivateHacsOptionsFlow(config_entries.OptionsFlow):
             token = user_input.get(CONF_GITHUB_TOKEN, "").strip()
 
             if token:
-                session = async_get_clientsession(self.hass)
-                client = GitHubClient(token=token, session=session)
-                if not await client.validate_token():
-                    errors[CONF_GITHUB_TOKEN] = "invalid_token"
+                errors = await _async_validate_token(self.hass, token)
 
             if not errors:
                 self.hass.config_entries.async_update_entry(

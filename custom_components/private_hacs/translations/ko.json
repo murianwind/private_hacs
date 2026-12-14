@@ -39,7 +39,8 @@
       }
     },
     "error": {
-      "invalid_token": "GitHub 토큰이 유효하지 않습니다."
+      "invalid_token": "GitHub 토큰이 유효하지 않습니다.",
+      "cannot_connect": "GitHub에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요."
     }
   }
 }

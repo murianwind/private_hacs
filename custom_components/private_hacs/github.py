@@ -47,6 +47,10 @@ class GitHubAuthError(ConfigEntryAuthFailed):
     """GitHub 인증 실패 — 토큰이 만료되었거나 유효하지 않습니다."""
 
 
+class GitHubApiError(Exception):
+    """GitHub가 정상 응답을 주지 못함 (서버 오류, 호출 한도 등)."""
+
+
 class GitHubClient:
     """Authenticated GitHub API client using HA's shared aiohttp session."""
 
@@ -726,10 +730,18 @@ class GitHubClient:
     # ------------------------------------------------------------------
 
     async def validate_token(self) -> bool:
-        """Return True if the token is valid (or no token is set)."""
+        """Return True if the token is valid (or no token is set).
+
+        401만 토큰이 유효하지 않은 것으로 본다. 그 밖의 응답(서버 오류,
+        호출 한도 초과 등)은 토큰 문제가 아니므로 GitHubApiError를 낸다.
+        """
         if not self._token:
             return True  # Public-only mode — always valid
         async with self._session.get(
             f"{_GITHUB_API}/user", headers=self._headers()
         ) as resp:
-            return resp.status == 200
+            if resp.status == 200:
+                return True
+            if resp.status == 401:
+                return False
+            raise GitHubApiError(f"HTTP {resp.status}")
