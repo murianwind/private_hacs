@@ -89,102 +89,148 @@ class TestDropInvalidBranchEntries:
         assert entries == original
 
 
-class TestCleanupInvalidBranches:
-    def _hass(self):
-        hass = MagicMock()
-        hass.config_entries.async_update_entry = MagicMock()
-        return hass
+class TestDropInvalidBranchEntriesEdgeCases:
+    def test_given_two_active_bad_entries_and_one_good__when_dropped__then_good_activated_once(self):
+        """
+        Given: 같은 component_id의 활성 비정상 항목 2개와 정상 항목 1개
+        When:  정리
+        Then:  정상 항목이 활성화되고 오류 없이 끝난다
+        """
+        bad1 = {**_r("c", active=True), "branch": ".."}
+        bad2 = {**_r("c", active=True), "branch": ""}
+        good = _r("c", "main", active=False)
 
-    def test_given_legacy_bad_entries__when_cleanup__then_config_updated_registry_cleaned_and_warned(self, caplog):
+        kept, dropped = drop_invalid_branch_entries([bad1, bad2, good])
+
+        assert dropped == [bad1, bad2]
+        assert kept == [{**good, "active": True}]
+
+    def test_given_entry_without_component_id__when_dropped__then_no_keyerror(self):
         """
-        Given: 비정상 branch 항목이 저장된 설정 항목
+        Given: component_id가 없는 손상 항목(정상 branch)과 비정상 branch 항목
+        When:  정리
+        Then:  KeyError 없이 처리된다 (손상 항목은 branch가 정상이면 그대로 둔다)
+        """
+        broken = {"repo": "o/r", "branch": "main", "active": True}
+        bad = {**_r("c", active=True), "branch": ".."}
+        other = _r("c", "main", active=False)
+
+        kept, dropped = drop_invalid_branch_entries([broken, bad, other])
+
+        assert dropped == [bad]
+        assert kept == [broken, {**other, "active": True}]
+
+    def test_given_bad_entry_without_component_id__when_dropped__then_dropped_without_error(self):
+        bad = {"repo": "o/r", "branch": "..", "active": True}
+
+        kept, dropped = drop_invalid_branch_entries([bad, _r("c", "main")])
+
+        assert dropped == [bad]
+        assert kept == [_r("c", "main")]
+
+
+class TestCleanupInvalidBranches:
+    def test_given_legacy_bad_entries__when_cleanup__then_returns_valid_only_warns_and_notifies(self, caplog):
+        """
+        Given: 비정상 branch 항목이 저장된 설정
         When:  _cleanup_invalid_branches
-        Then:  정상 항목만 남기도록 설정을 갱신하고, 그 항목의 엔티티 레지스트리를 지우며, 경고를 남긴다
+        Then:  정상 항목만 돌려주고, 경고 로그를 남기며, 사용자에게 지속 알림으로 알린다
+               (설정 갱신과 엔티티 레지스트리 정리는 호출부와 _async_cleanup_legacy_entities가 맡는다)
         """
-        hass = self._hass()
+        hass = MagicMock()
         good = _r("good", "main")
         bad = {**_r("bad"), "branch": ".."}
-        entry = MagicMock()
-        entry.data = {CONF_REPOS: [good, bad], "github_token": "t"}
-        ent_reg = MagicMock()
-        ent_reg.async_get_entity_id.return_value = "update.bad"
 
-        with patch("custom_components.private_hacs.er.async_get", return_value=ent_reg), \
+        with patch("custom_components.private_hacs.persistent_notification.async_create") as notify, \
              caplog.at_level("WARNING"):
-            kept = _cleanup_invalid_branches(hass, entry, [good, bad])
+            kept = _cleanup_invalid_branches(hass, [good, bad])
 
         assert kept == [good]
-        hass.config_entries.async_update_entry.assert_called_once_with(
-            entry, data={**entry.data, CONF_REPOS: [good]}
-        )
-        ent_reg.async_get_entity_id.assert_called_once_with("update", DOMAIN, "repo_bad_..")
-        ent_reg.async_remove.assert_called_once_with("update.bad")
         assert "bad@'..'" in caplog.text
+        notify.assert_called_once()
+        assert notify.call_args.args[0] is hass
+        message = notify.call_args.args[1]
+        assert "bad" in message and "o/r" in message and "'..'" in message
+        assert notify.call_args.kwargs["notification_id"] == f"{DOMAIN}_removed_invalid_branches"
 
-    def test_given_no_bad_entries__when_cleanup__then_nothing_changed(self):
-        hass = self._hass()
-        entry = MagicMock()
+    def test_given_no_bad_entries__when_cleanup__then_no_notification(self):
+        hass = MagicMock()
         repos = [_r("good", "main")]
 
-        with patch("custom_components.private_hacs.er.async_get") as get_reg:
-            kept = _cleanup_invalid_branches(hass, entry, repos)
+        with patch("custom_components.private_hacs.persistent_notification.async_create") as notify:
+            kept = _cleanup_invalid_branches(hass, repos)
 
         assert kept == repos
-        hass.config_entries.async_update_entry.assert_not_called()
-        get_reg.assert_not_called()
-
-    def test_given_bad_entry_without_registry_entity__when_cleanup__then_no_error(self):
-        hass = self._hass()
-        bad = {**_r("bad"), "branch": ""}
-        entry = MagicMock()
-        entry.data = {CONF_REPOS: [bad]}
-        ent_reg = MagicMock()
-        ent_reg.async_get_entity_id.return_value = None
-
-        with patch("custom_components.private_hacs.er.async_get", return_value=ent_reg):
-            kept = _cleanup_invalid_branches(hass, entry, [bad])
-
-        assert kept == []
-        ent_reg.async_remove.assert_not_called()
+        notify.assert_not_called()
 
 
 class TestSetupEntryIntegration:
-    @pytest.mark.asyncio
-    async def test_given_legacy_bad_entry__when_setup_entry__then_coordinator_gets_only_valid_repos(self):
-        """
-        Given: 비정상 branch 항목이 저장된 설정 항목
-        When:  async_setup_entry
-        Then:  코디네이터는 정상 항목만 받고, 설정은 정리된 목록으로 갱신된다
-        """
+    async def _run_setup(self, repos):
         from unittest.mock import AsyncMock
 
         from custom_components.private_hacs import async_setup_entry
 
-        good = _r("good", "main")
-        bad = {**_r("bad"), "branch": ".."}
         hass = MagicMock()
         hass.data = {}
         hass.config_entries.async_forward_entry_setups = AsyncMock()
         entry = MagicMock()
         entry.entry_id = "e1"
-        entry.data = {CONF_REPOS: [good, bad]}
-        ent_reg = MagicMock()
-        ent_reg.async_get_entity_id.return_value = None
-        ent_reg.entities = {}
+        entry.data = {CONF_REPOS: repos}
 
-        with patch("custom_components.private_hacs.er.async_get", return_value=ent_reg), \
-             patch("custom_components.private_hacs.async_get_clientsession"), \
+        def _update(e, data):  # 실제 HA처럼 갱신 결과가 entry.data에 반영된다
+            e.data = data
+
+        hass.config_entries.async_update_entry.side_effect = _update
+
+        with patch("custom_components.private_hacs.async_get_clientsession"), \
              patch("custom_components.private_hacs.GitHubClient"), \
              patch("custom_components.private_hacs.RepositoryStore") as store_cls, \
              patch("custom_components.private_hacs.PrivateHacsCoordinator") as coord_cls, \
              patch("custom_components.private_hacs.async_register_services"), \
              patch("custom_components.private_hacs.async_setup_panel", AsyncMock()), \
-             patch("custom_components.private_hacs._async_cleanup_legacy_entities"):
+             patch("custom_components.private_hacs.persistent_notification.async_create"), \
+             patch("custom_components.private_hacs._async_cleanup_legacy_entities") as legacy:
             store_cls.return_value.async_load = AsyncMock()
             coord_cls.return_value.async_config_entry_first_refresh = AsyncMock()
             assert await async_setup_entry(hass, entry) is True
+        return hass, entry, coord_cls, legacy
+
+    @pytest.mark.asyncio
+    async def test_given_legacy_bad_entry__when_setup_entry__then_coordinator_gets_only_valid_repos(self):
+        """
+        Given: 비정상 branch 항목이 저장된 설정 항목
+        When:  async_setup_entry
+        Then:  코디네이터와 이후 엔티티 정리는 정상 항목만 받고, 설정은 정리된 목록으로 갱신된다
+        """
+        good = _r("good", "main")
+        bad = {**_r("bad"), "branch": ".."}
+
+        hass, entry, coord_cls, legacy = await self._run_setup([good, bad])
 
         assert coord_cls.call_args.args[1] == [good]
-        hass.config_entries.async_update_entry.assert_called_with(
-            entry, data={CONF_REPOS: [good]}
-        )
+        assert legacy.call_args.args[2] == [good]
+        assert entry.data == {CONF_REPOS: [good]}
+
+    @pytest.mark.asyncio
+    async def test_given_missing_active_and_bad_entry__when_setup_entry__then_single_update_with_final_data(self):
+        """
+        Given: active 필드가 없는 항목(정규화 필요)과 비정상 branch 항목(정리 필요)
+        When:  async_setup_entry
+        Then:  설정 갱신은 한 번이고, 최종 데이터는 active가 채워진 정상 항목만 담는다
+        """
+        no_active = {"component_id": "good", "repo": "o/r", "name": "good", "branch": "main"}
+        bad = {**_r("bad"), "branch": ".."}
+
+        hass, entry, _coord, _legacy = await self._run_setup([no_active, bad])
+
+        hass.config_entries.async_update_entry.assert_called_once()
+        assert entry.data == {CONF_REPOS: [{**no_active, "active": True}]}
+
+    @pytest.mark.asyncio
+    async def test_given_clean_config__when_setup_entry__then_entry_not_updated(self):
+        good = _r("good", "main")
+
+        hass, _entry, coord_cls, _legacy = await self._run_setup([good])
+
+        hass.config_entries.async_update_entry.assert_not_called()
+        assert coord_cls.call_args.args[1] == [good]

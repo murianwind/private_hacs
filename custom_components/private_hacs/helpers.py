@@ -137,9 +137,10 @@ def drop_invalid_branch_entries(repos: list[dict]) -> tuple[list[dict], list[dic
             kept.append(dict(r))
 
     for bad in dropped:
-        if not bad.get("active", True):
+        component_id = bad.get("component_id")
+        if component_id is None or not bad.get("active", True):
             continue
-        siblings = [r for r in kept if r["component_id"] == bad["component_id"]]
+        siblings = [r for r in kept if r.get("component_id") == component_id]
         if len(siblings) == 1:
             siblings[0]["active"] = True
     return kept, dropped
