@@ -16,9 +16,11 @@ jobs:
     
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: HACS Action
-        uses: hacs/action@main
+        # 움직이는 브랜치(@main) 대신 커밋으로 고정한다. 마지막 릴리스 태그(22.5.0)가 오래돼
+        # main의 커밋을 쓴다. 갱신은 .github/dependabot.yml이 맡는다.
+        uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa # main, 2026-06-08
         with:
           category: integration
