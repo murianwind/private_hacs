@@ -123,8 +123,11 @@ class TestRegistry:
 def _run_panel_parser(cases: list[dict]) -> list:
     """panel.html의 parseEntityIdentity를 그대로 꺼내 node로 실행한다."""
     html = PANEL.read_text(encoding="utf-8")
-    start = html.index("function parseEntityIdentity(")
-    end = html.index("// END parseEntityIdentity")
+    start = html.find("function parseEntityIdentity(")
+    end = html.find("// END parseEntityIdentity")
+    assert start != -1 and end > start, (
+        "panel.html에서 parseEntityIdentity 함수나 '// END parseEntityIdentity' 주석을 찾을 수 없다"
+    )
     script = (
         html[start:end]
         + "\nconst cases = JSON.parse(process.argv[1]);"
@@ -146,6 +149,8 @@ class TestPanelParseEntityIdentity:
             # 새 속성이 있으면 entity_id나 unique_id와 무관하게 그 값을 쓴다
             ({"component_id": "My-Comp", "branch": "feature/x"}, "repo_My-Comp_feature/x",
              {"component_id": "My-Comp", "branch": "feature/x"}),
+            ({"component_id": "my_comp", "branch": "main"}, "",
+             {"component_id": "my_comp", "branch": "main"}),
             # component_id 속성이 없는 이전 상태: unique_id에서 branch 접미사를 잘라 낸다
             ({"branch": "feature/x"}, "repo_my_comp_feature/x",
              {"component_id": "my_comp", "branch": "feature/x"}),
