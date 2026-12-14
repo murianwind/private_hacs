@@ -116,3 +116,30 @@ def normalize_repo_config(repos: list[dict]) -> list[dict]:
             item["active"] = True
         result.append(item)
     return result
+
+
+def drop_invalid_branch_entries(repos: list[dict]) -> tuple[list[dict], list[dict]]:
+    """branch가 git 참조명으로 불가능한 항목을 걸러 (남은 항목, 제거된 항목)을 돌려준다.
+
+    모든 서비스 스키마가 비정상 branch를 거부하므로, 예전에 저장된 이런 항목은
+    서비스로 지울 수 없다. branch 키가 없는 오래된 항목은 기본값 "main"으로 본다.
+    같은 component_id에서 활성 항목이 제거되고 정상 항목이 정확히 1개 남으면
+    remove_repo와 같게 그 항목을 활성화한다. 입력은 변경하지 않는다.
+    """
+    kept: list[dict] = []
+    dropped: list[dict] = []
+    for r in repos:
+        try:
+            _check_ref(r.get("branch", "main"))
+        except ValueError:
+            dropped.append(r)
+        else:
+            kept.append(dict(r))
+
+    for bad in dropped:
+        if not bad.get("active", True):
+            continue
+        siblings = [r for r in kept if r["component_id"] == bad["component_id"]]
+        if len(siblings) == 1:
+            siblings[0]["active"] = True
+    return kept, dropped

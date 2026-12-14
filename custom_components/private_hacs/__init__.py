@@ -11,7 +11,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .const import CONF_GITHUB_TOKEN, CONF_REPOS, DOMAIN
 from .coordinator import PrivateHacsCoordinator
 from .github import GitHubClient
-from .helpers import normalize_repo_config
+from .helpers import drop_invalid_branch_entries, normalize_repo_config
 from .panel import async_remove_panel, async_setup_panel
 from .services import async_register_services, async_unregister_services
 from .store import RepositoryStore
@@ -19,6 +19,34 @@ from .store import RepositoryStore
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["update"]
+
+
+def _cleanup_invalid_branches(
+    hass: HomeAssistant, entry: ConfigEntry, repos: list[dict]
+) -> list[dict]:
+    """비정상 branch가 저장된 예전 항목을 설정에서 제거한다.
+
+    모든 서비스가 이런 branch를 거부하므로 서비스로는 지울 수 없다.
+    remove_repo와 같게 저장소(store) 데이터는 남기고 엔티티 레지스트리만 지운다.
+    """
+    kept, dropped = drop_invalid_branch_entries(repos)
+    if not dropped:
+        return repos
+
+    ent_reg = er.async_get(hass)
+    for r in dropped:
+        branch = r.get("branch", "main")
+        _LOGGER.warning(
+            "Private HACS: 비정상 branch가 저장된 항목을 제거합니다: %s@%r (repo=%s)",
+            r.get("component_id"), branch, r.get("repo"),
+        )
+        entity_id = ent_reg.async_get_entity_id(
+            "update", DOMAIN, f"repo_{r.get('component_id')}_{branch}"
+        )
+        if entity_id:
+            ent_reg.async_remove(entity_id)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_REPOS: kept})
+    return kept
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -32,6 +60,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entry, data={**entry.data, CONF_REPOS: repos}
         )
         _LOGGER.info("Private HACS: normalized %d repo entries with missing 'active' field", len(repos))
+
+    repos = _cleanup_invalid_branches(hass, entry, repos)
 
     session = async_get_clientsession(hass)
     github = GitHubClient(token=token, session=session)

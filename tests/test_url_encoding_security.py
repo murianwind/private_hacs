@@ -258,6 +258,23 @@ class TestBranchSchemas:
             schema({**extra, "branch": value})
 
     @pytest.mark.parametrize("schema_name,extra", BRANCH_SCHEMAS)
+    def test_given_unquoted_number_branch__when_any_branch_service__then_coerced_to_string(self, schema_name, extra):
+        """
+        Given: 자동화 YAML에서 따옴표 없이 쓴 숫자 branch (예: branch: 2024)
+        When:  branch를 받는 모든 서비스 스키마 (이전에는 cv.string이 문자열로 변환했다)
+        Then:  "2024"로 변환되어 통과한다 (기존 입력 호환 유지)
+        """
+        out = getattr(services, schema_name)({**extra, "branch": 2024})
+        assert out["branch"] == "2024"
+
+    @pytest.mark.parametrize("schema_name,extra", BRANCH_SCHEMAS)
+    @pytest.mark.parametrize("value", [None, [], {}, ["main"]])
+    def test_given_non_scalar_branch__when_any_branch_service__then_schema_rejects(self, schema_name, extra, value):
+        """Given: None/리스트/딕셔너리 branch / When: 스키마 / Then: vol.Invalid"""
+        with pytest.raises(vol.Invalid):
+            getattr(services, schema_name)({**extra, "branch": value})
+
+    @pytest.mark.parametrize("schema_name,extra", BRANCH_SCHEMAS)
     @pytest.mark.parametrize("value", ["main", "feature/x", "release-1.2", "fix/a#b", "v1.0.0"])
     def test_given_normal_branch__when_any_branch_service__then_schema_accepts(self, schema_name, extra, value):
         """Given: 정상 브랜치명 / When: branch를 받는 모든 서비스 스키마 / Then: 통과"""

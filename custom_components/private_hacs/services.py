@@ -41,10 +41,14 @@ _GET_REPO_INFO = "get_repo_info"
 _GET_README    = "get_readme"
 _GET_RELEASES  = "get_releases"
 
+# 저장된 branch를 식별자로 받는 서비스용. 이전 cv.string이 하던 문자열 변환(YAML의
+# 따옴표 없는 숫자 등)을 유지하고, 그 위에 git 참조명 검증을 더한다.
+_BRANCH = vol.All(cv.string, valid_ref)
+
 _SCHEMA_INSTALL = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): valid_ref,
+        vol.Required("branch"): _BRANCH,
         vol.Optional("ref"): valid_ref,
     }
 )
@@ -67,27 +71,27 @@ _SCHEMA_ADD_REPO = vol.Schema(
 _SCHEMA_REMOVE_REPO = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): valid_ref,
+        vol.Required("branch"): _BRANCH,
     }
 )
 _SCHEMA_TOGGLE_BRANCH = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): valid_ref,
+        vol.Required("branch"): _BRANCH,
         vol.Required("active"): cv.boolean,
     }
 )
 _SCHEMA_SET_UPDATE_MODE = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): valid_ref,
+        vol.Required("branch"): _BRANCH,
         vol.Required("update_mode"): vol.In(["release", "commit"]),
     }
 )
 _SCHEMA_CHANGE_BRANCH = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): valid_ref,
+        vol.Required("branch"): _BRANCH,
         vol.Required("new_branch"): valid_ref,
     }
 )
@@ -101,7 +105,7 @@ _SCHEMA_GET_README    = vol.Schema(
 _SCHEMA_GET_RELEASES = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): valid_ref,
+        vol.Required("branch"): _BRANCH,
     }
 )
 
