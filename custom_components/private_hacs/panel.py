@@ -5,16 +5,21 @@ import logging
 import os
 import time
 
+from aiohttp import web
 from homeassistant.components.frontend import async_remove_panel as frontend_remove_panel
-from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.components.panel_custom import async_register_panel
 from homeassistant.core import HomeAssistant
 
 from .const import PANEL_ICON, PANEL_TITLE, PANEL_URL
+from .helpers import is_valid_component_id
 
 _LOGGER = logging.getLogger(__name__)
 
 _REGISTERED_HASS_IDS: set[int] = set()
+# HA 라우터에서는 뷰를 제거할 수 없고 같은 경로를 두 번 등록하면 RuntimeError가 나므로,
+# 패널을 제거했다가 다시 설정해도 아이콘 뷰는 hass당 한 번만 등록한다.
+_ICON_VIEW_HASS_IDS: set[int] = set()
 
 _PANEL_JS = r"""
 if (!customElements.get('private-hacs-panel')) {
@@ -140,6 +145,48 @@ async def async_ensure_frontend_assets(hass: HomeAssistant) -> None:
     )
 
 
+class PrivateHacsIconView(HomeAssistantView):
+    """custom_components/{component_id}/brand/icon.png 만 제공하는 뷰.
+
+    <img>와 엔티티 사진은 인증 헤더를 보낼 수 없어 인증 없이 열어 두되,
+    예전처럼 custom_components 전체를 정적 경로로 노출하지 않고 URL을
+    brand/icon.png로 고정한다. component_id는 안전한 문자만 허용하며,
+    심볼릭 링크 등으로 custom_components 밖을 가리키는 파일은 제공하지 않는다.
+    (custom_components/{id}를 외부 경로로 링크한 컴포넌트의 아이콘도 제공하지 않는다.
+    이전 정적 경로도 follow_symlinks=False라 같은 경우를 제공하지 않았다.)
+
+    뷰는 HA 라우터에서 제거할 수 없으므로 패널을 제거한 뒤에도 남아 있지만, 노출 범위는
+    위 아이콘 한 파일뿐이다.
+    """
+
+    url = "/private_hacs_icons/{component_id}/brand/icon.png"
+    name = "private_hacs:icon"
+    requires_auth = False
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._hass = hass
+
+    def _resolve_icon(self, component_id: str) -> str | None:
+        """제공해도 안전한 아이콘 경로를 돌려주거나 None을 돌려준다 (블로킹 I/O)."""
+        if not is_valid_component_id(component_id):
+            return None
+        base = os.path.realpath(self._hass.config.path("custom_components"))
+        path = os.path.realpath(
+            os.path.join(base, component_id, "brand", "icon.png")
+        )
+        if os.path.commonpath([base, path]) != base or not os.path.isfile(path):
+            return None
+        return path
+
+    async def get(self, request: web.Request, component_id: str) -> web.StreamResponse:
+        path = await self._hass.async_add_executor_job(
+            self._resolve_icon, component_id
+        )
+        if path is None:
+            return web.Response(status=404)
+        return web.FileResponse(path)
+
+
 async def async_setup_panel(hass: HomeAssistant) -> None:
     hass_id = id(hass)
     if hass_id in _REGISTERED_HASS_IDS:
@@ -154,13 +201,11 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
         [
             StaticPathConfig("/private_hacs_panel", panel_dir, False),
             StaticPathConfig("/private_hacs_panel/js", js_dir, False),
-            StaticPathConfig(
-                url_path="/private_hacs_icons",
-                path=hass.config.path("custom_components"),
-                cache_headers=False,
-            ),
         ]
     )
+    if hass_id not in _ICON_VIEW_HASS_IDS:
+        hass.http.register_view(PrivateHacsIconView(hass))
+        _ICON_VIEW_HASS_IDS.add(hass_id)
 
     await async_register_panel(
         hass,
