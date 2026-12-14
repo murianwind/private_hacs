@@ -423,8 +423,10 @@ async def _do_install(
 
     repo_data = coordinator.data[entry_key]
     if not repo_data.get("active", True):
-        # 같은 component_id의 브랜치들은 custom_components/{id}/를 함께 쓴다.
-        # 비활성 브랜치를 설치하면 활성 브랜치의 설치 기록과 실제 파일이 어긋난다.
+        # 같은 component_id의 브랜치들은 설치 위치를 함께 쓴다
+        # (통합: custom_components/{id}/, 대시보드 카드: www/community/{id}/).
+        # 비활성 브랜치를 설치하면 활성 브랜치의 설치 기록과 실제 파일이 어긋나므로
+        # 저장소 종류와 관계없이 거부한다.
         raise HomeAssistantError(
             f"'{entry_key}'는 비활성 브랜치입니다. 먼저 이 브랜치를 활성화한 뒤 설치하세요."
         )
