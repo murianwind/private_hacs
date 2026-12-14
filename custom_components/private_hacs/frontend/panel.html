@@ -675,23 +675,17 @@ function wsSend(msg) {
 function parseEntityIdentity(attrs, uid) {
   uid = uid || '';
   const branch = attrs.branch;
-  if (branch) {
-    if (attrs.component_id) return { component_id: attrs.component_id, branch };
-    // component_id 속성이 없는 이전 버전 상태: unique_id(repo_{component_id}_{branch})에서
-    // branch 접미사를 잘라 낸다. branch에 '_'나 '/'가 있어도 정확하다.
-    const prefix = 'repo_';
-    const suffix = '_' + branch;
-    if (!uid.startsWith(prefix) || !uid.endsWith(suffix)) return null;
-    const component_id = uid.slice(prefix.length, uid.length - suffix.length);
-    return component_id ? { component_id, branch } : null;
-  }
-  // branch 속성도 없으면(엔티티가 unavailable이라 속성이 비어 있는 경우 등)
-  // unique_id의 마지막 '_'를 기준으로 나눈다. branch에 '_'가 있으면 정확하지 않다.
-  if (!uid.startsWith('repo_') || uid.split('_').length < 3) return null;
-  const lastUnderscore = uid.lastIndexOf('_');
-  const component_id = uid.slice('repo_'.length, lastUnderscore);
-  const uidBranch = uid.slice(lastUnderscore + 1);
-  return (component_id && uidBranch) ? { component_id, branch: uidBranch } : null;
+  // branch 속성이 없는 상태(속성 없이 복원된 unavailable 상태 등)는 branch를 정확히 알 수 없어
+  // 표시하지 않는다. 패널은 통합이 로드된 동안에만 등록되므로 정상 상태에서는 늘 branch가 있다.
+  if (!branch) return null;
+  if (attrs.component_id) return { component_id: attrs.component_id, branch };
+  // component_id 속성이 없는 이전 버전 상태: unique_id(repo_{component_id}_{branch})에서
+  // branch 접미사를 잘라 낸다. branch에 '_'나 '/'가 있어도 정확하다.
+  const prefix = 'repo_';
+  const suffix = '_' + branch;
+  if (!uid.startsWith(prefix) || !uid.endsWith(suffix)) return null;
+  const component_id = uid.slice(prefix.length, uid.length - suffix.length);
+  return component_id ? { component_id, branch } : null;
 }
 // END parseEntityIdentity
 

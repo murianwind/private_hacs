@@ -156,8 +156,9 @@ class TestPanelParseEntityIdentity:
              {"component_id": "my_comp", "branch": "feature/x"}),
             ({"branch": "feature_x"}, "repo_my_comp_feature_x",
              {"component_id": "my_comp", "branch": "feature_x"}),
-            # branch 속성도 없으면 마지막 '_' 기준 (기존 동작 유지)
-            ({}, "repo_my_comp_main", {"component_id": "my_comp", "branch": "main"}),
+            # branch 속성이 없으면 branch를 정확히 알 수 없으므로 null
+            ({}, "repo_my_comp_main", None),
+            ({}, "repo_my_comp_feature_x", None),
             # 해석할 수 없으면 null
             ({"branch": "dev"}, "repo_my_comp_main", None),
             ({"branch": "main"}, "", None),
