@@ -13,12 +13,14 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.core import valid_entity_id
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockEntityPlatform
 
+import custom_components.private_hacs as integration
 from custom_components.private_hacs.const import DOMAIN
 from conftest import make_repo_item
 from test_update import _make_entity
@@ -120,6 +122,15 @@ class TestRegistry:
         assert hass.states.get(second.entity_id).attributes["branch"] == "feature_x"
 
 
+def _panel_function(html: str, name: str) -> str:
+    """panel.html에서 최상위 함수 하나의 소스를 꺼낸다 (다음 줄 맨 앞의 '}'까지)."""
+    start = html.find(name)
+    assert start != -1, f"panel.html에서 {name}를 찾을 수 없다"
+    end = html.find("\n}\n", start)
+    assert end != -1, f"panel.html에서 {name}의 끝을 찾을 수 없다"
+    return html[start:end + 3]
+
+
 def _run_panel_parser(cases: list[dict]) -> list:
     """panel.html의 parseEntityIdentity를 그대로 꺼내 node로 실행한다."""
     html = PANEL.read_text(encoding="utf-8")
@@ -176,3 +187,80 @@ class TestPanelParseEntityIdentity:
         assert NODE, "CI에서 node를 찾을 수 없다 (패널 파싱 테스트 필수)"
 
         assert _run_panel_parser([{"attrs": attrs, "uid": uid}]) == [expected]
+
+
+@pytest.mark.skipif(not NODE and not IN_CI, reason="node가 없다")
+class TestPanelFetchRepos:
+
+    def test_given_entity_without_attributes__when_fetch_repos__then_only_that_entity_excluded(self):
+        """
+        Given: 정상 엔티티 하나와 속성이 비어 있는 엔티티 하나(같은 통합)
+        When:  패널의 fetchRepos 전체 흐름으로 목록을 만든다
+        Then:  속성이 없는 엔티티만 빠지고, 정상 엔티티는 component_id@branch로 표시된다
+        """
+        assert NODE, "CI에서 node를 찾을 수 없다 (패널 목록 테스트 필수)"
+        html = PANEL.read_text(encoding="utf-8")
+        script = "\n".join([
+            _panel_function(html, "function parseEntityIdentity("),
+            _panel_function(html, "async function fetchRepos("),
+            """
+            const fixtures = JSON.parse(process.argv[1]);
+            async function wsSend(msg) {
+              return { result: msg.type === 'get_states' ? fixtures.states : fixtures.registry };
+            }
+            fetchRepos().then(r => console.log(JSON.stringify(r.map(x => x.entry_key))));
+            """,
+        ])
+        fixtures = {
+            "states": [
+                {"entity_id": "update.my_comp_feature_x_update", "state": "off",
+                 "attributes": {"component_id": "my_comp", "branch": "feature/x", "active": True}},
+                {"entity_id": "update.my_comp_main_update", "state": "unavailable",
+                 "attributes": {}},
+            ],
+            "registry": [
+                {"entity_id": "update.my_comp_feature_x_update", "platform": DOMAIN,
+                 "unique_id": "repo_my_comp_feature/x"},
+                {"entity_id": "update.my_comp_main_update", "platform": DOMAIN,
+                 "unique_id": "repo_my_comp_main"},
+            ],
+        }
+
+        out = subprocess.run(
+            [NODE, "-e", script, json.dumps(fixtures)],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+
+        assert json.loads(out.stdout) == ["my_comp@feature/x"]
+
+
+class TestPanelRegisteredAfterEntities:
+
+    async def test_given_setup_entry__when_run__then_panel_registered_after_platforms(self, hass):
+        """
+        Given: 통합 설정(async_setup_entry)
+        When:  설정을 실행한다
+        Then:  업데이트 엔티티를 먼저 추가하고 그다음에 패널을 등록한다
+               (패널이 보일 때는 엔티티가 이미 branch 속성을 가진 상태다)
+        """
+        order: list[str] = []
+        entry = MagicMock()
+        entry.entry_id = "e1"
+        entry.data = {"repos": []}
+        hass.config_entries.async_forward_entry_setups = AsyncMock(
+            side_effect=lambda *a: order.append("platforms")
+        )
+        coordinator = MagicMock()
+        coordinator.async_config_entry_first_refresh = AsyncMock()
+        store = MagicMock()
+        store.async_load = AsyncMock()
+
+        with patch.object(integration, "PrivateHacsCoordinator", return_value=coordinator), \
+             patch.object(integration, "RepositoryStore", return_value=store), \
+             patch.object(integration, "async_register_services"), \
+             patch.object(integration, "_async_cleanup_legacy_entities"), \
+             patch.object(integration, "async_setup_panel",
+                          AsyncMock(side_effect=lambda *a: order.append("panel"))):
+            await integration.async_setup_entry(hass, entry)
+
+        assert order == ["platforms", "panel"]

@@ -676,7 +676,8 @@ function parseEntityIdentity(attrs, uid) {
   uid = uid || '';
   const branch = attrs.branch;
   // branch 속성이 없는 상태(속성 없이 복원된 unavailable 상태 등)는 branch를 정확히 알 수 없어
-  // 표시하지 않는다. 패널은 통합이 로드된 동안에만 등록되므로 정상 상태에서는 늘 branch가 있다.
+  // 표시하지 않는다. 패널은 엔티티를 추가한 뒤에 등록되고(__init__.py async_setup_entry)
+  // 언로드 때 제거되므로, 패널이 보이는 동안 엔티티에는 늘 branch 속성이 있다.
   if (!branch) return null;
   if (attrs.component_id) return { component_id: attrs.component_id, branch };
   // component_id 속성이 없는 이전 버전 상태: unique_id(repo_{component_id}_{branch})에서
