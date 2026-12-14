@@ -122,6 +122,28 @@ class TestInstallInactiveBranch:
 
         github.download_and_install.assert_called_once()
 
+    @pytest.mark.asyncio
+    async def test_given_active_plugin_branch__when_install__then_downloads_plugin(self):
+        """
+        Given: 대시보드 카드(plugin) 저장소의 활성 브랜치
+        When:  설치한다
+        Then:  가드에 막히지 않고 카드 파일을 내려받는다
+        """
+        repos = [make_repo_item(component_id="card", branch="main", repo_type="plugin")]
+        github = AsyncMock()
+        github.download_and_install_plugin = AsyncMock(return_value=[])
+        coord_data = {
+            make_entry_key("card", "main"): {
+                "latest": _latest_release(), "repo": "Murianwind/card",
+                "repo_type": "plugin", "active": True,
+            },
+        }
+        hass, _, _, _ = make_hass_for_services(repos, make_store(), github, coord_data=coord_data)
+
+        await _do_install(hass, "card", "main")
+
+        github.download_and_install_plugin.assert_called_once()
+
 
 class TestInstallInactiveFromCoordinatorData:
 
