@@ -8,12 +8,18 @@ entity_id에 기대지 않고 component_id를 알 수 있도록 속성으로 노
 """
 from __future__ import annotations
 
-import re
+import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 from homeassistant.core import valid_entity_id
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockEntityPlatform
 
+from custom_components.private_hacs.const import DOMAIN
 from conftest import make_repo_item
 from test_update import _make_entity
 
@@ -21,6 +27,9 @@ PANEL = (
     Path(__file__).parent.parent
     / "custom_components" / "private_hacs" / "frontend" / "panel.html"
 )
+NODE = shutil.which("node")
+# CI(GitHub Actions는 CI=true)에서는 node가 없을 때 건너뛰지 않고 실패시킨다.
+IN_CI = os.environ.get("CI", "").lower() == "true"
 
 
 class TestEntityIdSlug:
@@ -71,14 +80,93 @@ class TestEntityIdSlug:
         assert attrs["branch"] == "feature/x"
 
 
-class TestPanelUsesComponentIdAttribute:
+class TestRegistry:
+    """실제 엔티티 플랫폼과 레지스트리를 거쳐 추가할 때의 동작."""
 
-    def test_given_panel__when_parse_entity__then_component_id_attribute_used_first(self):
+    async def test_given_registered_entity__when_added_again__then_existing_entity_id_kept(self, hass):
         """
-        Given: panel.html
-        When:  엔티티 상태에서 component_id를 구하는 부분을 본다
-        Then:  속성의 component_id를 먼저 쓰고, 없을 때만 entity_id를 해석한다
+        Given: 같은 unique_id가 예전 entity_id로 레지스트리에 이미 등록돼 있다
+        When:  새 코드로 엔티티를 추가한다
+        Then:  레지스트리의 기존 entity_id가 그대로 쓰인다
         """
-        html = PANEL.read_text(encoding="utf-8")
+        ent_reg = er.async_get(hass)
+        old = ent_reg.async_get_or_create(
+            "update", DOMAIN, "repo_my_comp_dev", suggested_object_id="my_comp_dev_update_old"
+        )
+        entity = _make_entity(hass, make_repo_item(component_id="my_comp", branch="dev"))
+        platform = MockEntityPlatform(hass, domain="update", platform_name=DOMAIN)
 
-        assert re.search(r"if\s*\(\s*a\.component_id\s*&&\s*branch\s*\)", html)
+        await platform.async_add_entities([entity])
+
+        assert entity.entity_id == old.entity_id == "update.my_comp_dev_update_old"
+
+    async def test_given_branches_with_same_slug__when_added__then_both_added_with_distinct_ids(self, hass):
+        """
+        Given: 같은 component_id에 slug가 같아지는 두 브랜치('feature/x', 'feature_x')
+        When:  두 엔티티를 플랫폼에 추가한다
+        Then:  둘 다 추가되고 entity_id는 서로 다르며 unique_id는 원래 값 그대로다
+        """
+        first = _make_entity(hass, make_repo_item(component_id="my_comp", branch="feature/x"))
+        second = _make_entity(hass, make_repo_item(component_id="my_comp", branch="feature_x"))
+        platform = MockEntityPlatform(hass, domain="update", platform_name=DOMAIN)
+
+        await platform.async_add_entities([first, second])
+
+        ent_reg = er.async_get(hass)
+        assert first.entity_id != second.entity_id
+        assert ent_reg.async_get_entity_id("update", DOMAIN, "repo_my_comp_feature/x") == first.entity_id
+        assert ent_reg.async_get_entity_id("update", DOMAIN, "repo_my_comp_feature_x") == second.entity_id
+        assert hass.states.get(first.entity_id).attributes["component_id"] == "my_comp"
+        assert hass.states.get(second.entity_id).attributes["branch"] == "feature_x"
+
+
+def _run_panel_parser(cases: list[dict]) -> list:
+    """panel.html의 parseEntityIdentity를 그대로 꺼내 node로 실행한다."""
+    html = PANEL.read_text(encoding="utf-8")
+    start = html.index("function parseEntityIdentity(")
+    end = html.index("// END parseEntityIdentity")
+    script = (
+        html[start:end]
+        + "\nconst cases = JSON.parse(process.argv[1]);"
+        + "\nconsole.log(JSON.stringify(cases.map(c => parseEntityIdentity(c.attrs, c.uid))));"
+    )
+    out = subprocess.run(
+        [NODE, "-e", script, json.dumps(cases)],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(not NODE and not IN_CI, reason="node가 없다")
+class TestPanelParseEntityIdentity:
+
+    @pytest.mark.parametrize(
+        "attrs, uid, expected",
+        [
+            # 새 속성이 있으면 entity_id나 unique_id와 무관하게 그 값을 쓴다
+            ({"component_id": "My-Comp", "branch": "feature/x"}, "repo_My-Comp_feature/x",
+             {"component_id": "My-Comp", "branch": "feature/x"}),
+            # component_id 속성이 없는 이전 상태: unique_id에서 branch 접미사를 잘라 낸다
+            ({"branch": "feature/x"}, "repo_my_comp_feature/x",
+             {"component_id": "my_comp", "branch": "feature/x"}),
+            ({"branch": "feature_x"}, "repo_my_comp_feature_x",
+             {"component_id": "my_comp", "branch": "feature_x"}),
+            # branch 속성도 없으면 마지막 '_' 기준 (기존 동작 유지)
+            ({}, "repo_my_comp_main", {"component_id": "my_comp", "branch": "main"}),
+            # 해석할 수 없으면 null
+            ({"branch": "dev"}, "repo_my_comp_main", None),
+            ({"branch": "main"}, "", None),
+            ({}, "other_id", None),
+        ],
+    )
+    def test_given_entity_state__when_parsed__then_component_id_and_branch_correct(
+        self, attrs, uid, expected
+    ):
+        """
+        Given: 엔티티 속성과 unique_id
+        When:  패널의 parseEntityIdentity로 해석한다
+        Then:  component_id@branch가 올바르게 나오고, 해석할 수 없으면 null이다
+        """
+        assert NODE, "CI에서 node를 찾을 수 없다 (패널 파싱 테스트 필수)"
+
+        assert _run_panel_parser([{"attrs": attrs, "uid": uid}]) == [expected]

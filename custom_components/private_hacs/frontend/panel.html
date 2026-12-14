@@ -668,6 +668,31 @@ function wsSend(msg) {
     ws.send(JSON.stringify({ ...msg, id }));
   });
 }
+
+// 엔티티 상태에서 component_id와 branch를 구한다. 구할 수 없으면 null.
+// entity_id는 slug로 바뀌고 이름이 겹치면 '_2' 같은 접미사가 붙을 수 있어 해석에 쓰지 않는다.
+function parseEntityIdentity(attrs, uid) {
+  uid = uid || '';
+  const branch = attrs.branch;
+  if (branch) {
+    if (attrs.component_id) return { component_id: attrs.component_id, branch };
+    // component_id 속성이 없는 이전 버전 상태: unique_id(repo_{component_id}_{branch})에서
+    // branch 접미사를 잘라 낸다. branch에 '_'나 '/'가 있어도 정확하다.
+    const prefix = 'repo_';
+    const suffix = '_' + branch;
+    if (!uid.startsWith(prefix) || !uid.endsWith(suffix)) return null;
+    const component_id = uid.slice(prefix.length, uid.length - suffix.length);
+    return component_id ? { component_id, branch } : null;
+  }
+  // branch 속성도 없으면 unique_id의 마지막 '_'를 기준으로 나눈다.
+  if (!uid.startsWith('repo_') || uid.split('_').length < 3) return null;
+  const lastUnderscore = uid.lastIndexOf('_');
+  const component_id = uid.slice('repo_'.length, lastUnderscore);
+  const uidBranch = uid.slice(lastUnderscore + 1);
+  return (component_id && uidBranch) ? { component_id, branch: uidBranch } : null;
+}
+// END parseEntityIdentity
+
 async function callService(domain, service, data) {
   return wsSend({ type: 'call_service', domain, service, service_data: data });
 }
@@ -690,24 +715,9 @@ async function fetchRepos() {
     .filter(s => s.entity_id.startsWith('update.') && hacsEntities[s.entity_id] !== undefined)
     .map(s => {
       const a = s.attributes;
-      let branch = a.branch;
-      let component_id;
-      const uid = hacsEntities[s.entity_id];
-
-      if (a.component_id && branch) {
-        component_id = a.component_id;
-      } else if (branch) {
-        component_id = s.entity_id.replace(/^update\./, '').replace(/_update$/, '');
-        const suffix = '_' + branch;
-        if (component_id.endsWith(suffix)) component_id = component_id.slice(0, -suffix.length);
-      } else {
-        if (!uid.startsWith('repo_') || uid.split('_').length < 3) return null;
-        const lastUnderscore = uid.lastIndexOf('_');
-        branch = uid.slice(lastUnderscore + 1);
-        component_id = uid.slice('repo_'.length, lastUnderscore);
-        if (!branch || !component_id) return null;
-      }
-      if (!component_id || !branch) return null;
+      const ident = parseEntityIdentity(a, hacsEntities[s.entity_id]);
+      if (!ident) return null;
+      const { component_id, branch } = ident;
 
       const entry_key = component_id + '@' + branch;
       const installed = a.installed_version || s.installed_version || null;
