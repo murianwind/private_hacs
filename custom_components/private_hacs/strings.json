@@ -18,7 +18,8 @@
     },
     "error": {
       "invalid_token": "GitHub 토큰이 유효하지 않습니다.",
-      "token_required": "토큰을 입력해 주세요."
+      "token_required": "토큰을 입력해 주세요.",
+      "cannot_connect": "GitHub에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요."
     },
     "abort": {
       "already_configured": "Private HACS가 이미 설정되어 있습니다.",

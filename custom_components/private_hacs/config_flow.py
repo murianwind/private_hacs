@@ -5,6 +5,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 
 from homeassistant import config_entries
@@ -71,15 +72,15 @@ class PrivateHacsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not token:
                 errors[CONF_GITHUB_TOKEN] = "token_required"
             else:
-                session = async_get_clientsession(self.hass)
-                client = GitHubClient(token=token, session=session)
-                if not await client.validate_token():
-                    errors[CONF_GITHUB_TOKEN] = "invalid_token"
+                errors = await self._async_validate_reauth_token(token)
 
             if not errors:
+                # 오래된 HA에서도 동작하도록 _get_reauth_entry/data_updates 대신
+                # context의 entry_id와 data 전체 교체를 쓴다.
+                entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
                 return self.async_update_reload_and_abort(
-                    self._get_reauth_entry(),
-                    data_updates={CONF_GITHUB_TOKEN: token},
+                    entry,
+                    data={**entry.data, CONF_GITHUB_TOKEN: token},
                 )
 
         return self.async_show_form(
@@ -87,6 +88,17 @@ class PrivateHacsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({vol.Required(CONF_GITHUB_TOKEN): str}),
             errors=errors,
         )
+
+    async def _async_validate_reauth_token(self, token: str) -> dict[str, str]:
+        """재인증 토큰을 검증해 폼 오류를 돌려준다 (문제가 없으면 빈 dict)."""
+        session = async_get_clientsession(self.hass)
+        client = GitHubClient(token=token, session=session)
+        try:
+            valid = await client.validate_token()
+        except (aiohttp.ClientError, TimeoutError) as err:
+            _LOGGER.warning("Could not reach GitHub to validate the token: %s", err)
+            return {"base": "cannot_connect"}
+        return {} if valid else {CONF_GITHUB_TOKEN: "invalid_token"}
 
     @staticmethod
     @callback
