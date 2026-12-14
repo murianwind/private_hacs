@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import slugify
 
 from .const import CONF_REPOS, DOMAIN
 from .coordinator import PrivateHacsCoordinator, make_entry_key
@@ -69,7 +70,9 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
         # repo_cfg의 active를 초기값으로 캐시
         self._active_cache: bool = bool(repo_cfg.get("active", True))
 
-        self.entity_id = f"update.{self._component_id}_{self._branch}_update"
+        # 브랜치 이름에는 '/', '.', 대문자가 올 수 있어 HA entity_id 형식에 맞게 바꾼다.
+        # unique_id는 기존 레지스트리와의 호환을 위해 원래 값을 그대로 쓴다.
+        self.entity_id = f"update.{slugify(f'{self._component_id}_{self._branch}')}_update"
         self._attr_unique_id = f"repo_{self._component_id}_{self._branch}"
         self._attr_name = f"{repo_cfg['name']} ({self._branch})"
         self._attr_title = repo_cfg["name"]
@@ -222,6 +225,8 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
     def extra_state_attributes(self) -> dict:
         latest = self._latest
         return {
+            # entity_id는 slug로 바뀌므로 패널은 원래 값을 이 속성에서 읽는다.
+            "component_id": self._component_id,
             "branch": self._branch,
             "active": self._is_active,
             "update_mode": self._repo_data.get("update_mode", "release"),
