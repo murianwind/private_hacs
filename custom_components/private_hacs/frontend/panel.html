@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Private HACS</title>
 <script src="/private_hacs_panel/js/marked.min.js"></script>
+<script src="/private_hacs_panel/js/purify.min.js"></script>
 <style>
   :root {
     --primary: var(--primary-color, #03a9f4);
@@ -975,6 +976,17 @@ function esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
+// README는 등록된 외부 저장소가 정하는 내용이다. marked는 raw HTML(<img onerror> 등)을
+// 그대로 통과시키므로, 반드시 DOMPurify로 sanitize한 결과만 DOM에 넣는다.
+// 라이브러리가 로드되지 않았다면 HTML로 해석하지 않고 이스케이프한 텍스트로 보여준다.
+function renderMarkdownSafe(content) {
+  if (window.marked && typeof marked.parse === 'function' && window.DOMPurify) {
+    marked.setOptions({ gfm: true, breaks: true });
+    return '<div class="markdown-body">' + DOMPurify.sanitize(marked.parse(content)) + '</div>';
+  }
+  return '<pre style="white-space:pre-wrap">' + esc(content) + '</pre>';
+}
+
 // repo_type('plugin'/'integration')에 따라 설치 완료 후 적용 방법이 다르다.
 // - integration: custom_components/ 파이썬 코드가 바뀌므로 HA 재시작이 필요.
 // - plugin: Lovelace 리소스가 설치 시점에 즉시 등록되므로 재시작이 필요 없고,
@@ -1343,12 +1355,7 @@ async function openReadmeModal(repoUrl, name) {
     });
     if (res.error) throw new Error(res.error.message || '조회 실패');
     const content = ((res.result && res.result.response) || res.response || res.result || {}).content || 'README 내용이 없습니다.';
-    if (window.marked && typeof marked.parse === 'function') {
-      marked.setOptions({ gfm: true, breaks: true });
-      $el('readmeContent').innerHTML = '<div class="markdown-body">' + marked.parse(content) + '</div>';
-    } else {
-      $el('readmeContent').innerHTML = '<pre style="white-space:pre-wrap">' + esc(content) + '</pre>';
-    }
+    $el('readmeContent').innerHTML = renderMarkdownSafe(content);
   } catch (err) {
     $el('readmeContent').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>' + err.message + '</p></div>';
   }

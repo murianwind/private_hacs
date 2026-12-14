@@ -1,3 +1,4 @@
 __pycache__/
 *.pyc
 .coverage
+custom_components/private_hacs/frontend/js/panel.js
