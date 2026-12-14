@@ -44,7 +44,7 @@ _GET_RELEASES  = "get_releases"
 _SCHEMA_INSTALL = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): cv.string,
+        vol.Required("branch"): valid_ref,
         vol.Optional("ref"): valid_ref,
     }
 )
@@ -67,27 +67,27 @@ _SCHEMA_ADD_REPO = vol.Schema(
 _SCHEMA_REMOVE_REPO = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): cv.string,
+        vol.Required("branch"): valid_ref,
     }
 )
 _SCHEMA_TOGGLE_BRANCH = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): cv.string,
+        vol.Required("branch"): valid_ref,
         vol.Required("active"): cv.boolean,
     }
 )
 _SCHEMA_SET_UPDATE_MODE = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): cv.string,
+        vol.Required("branch"): valid_ref,
         vol.Required("update_mode"): vol.In(["release", "commit"]),
     }
 )
 _SCHEMA_CHANGE_BRANCH = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): cv.string,
+        vol.Required("branch"): valid_ref,
         vol.Required("new_branch"): valid_ref,
     }
 )
@@ -101,7 +101,7 @@ _SCHEMA_GET_README    = vol.Schema(
 _SCHEMA_GET_RELEASES = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
-        vol.Required("branch"): cv.string,
+        vol.Required("branch"): valid_ref,
     }
 )
 
