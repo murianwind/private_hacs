@@ -80,10 +80,15 @@ class PrivateHacsOptionsFlow(config_entries.OptionsFlow):
                     errors[CONF_GITHUB_TOKEN] = "invalid_token"
 
             if not errors:
+                new_token = token or None
                 self.hass.config_entries.async_update_entry(
                     self._entry,
-                    data={**self._entry.data, CONF_GITHUB_TOKEN: token or None},
+                    data={**self._entry.data, CONF_GITHUB_TOKEN: new_token},
                 )
+                # GitHubClient는 setup 시점의 토큰을 쓰므로 토큰이 바뀐 경우에만
+                # entry를 다시 로드한다 (저장소 변경 때는 다시 로드하지 않음).
+                if new_token != (current_token or None):
+                    self.hass.config_entries.async_schedule_reload(self._entry.entry_id)
                 return self.async_create_entry(title="", data={})
 
         return self.async_show_form(
