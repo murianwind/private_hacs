@@ -235,14 +235,50 @@ class TestBranchSchemas:
         )
         assert out["branch"] == value
 
-    @pytest.mark.parametrize("value", ["..", "", "a//b"])
-    def test_given_legacy_bad_stored_branch__when_remove_repo__then_schema_still_accepts(self, value):
+    # (스키마, branch 외 필수 입력) — branch를 받는 모든 서비스 스키마
+    BRANCH_SCHEMAS = [
+        ("_SCHEMA_INSTALL", {"component_id": "x"}),
+        ("_SCHEMA_REMOVE_REPO", {"component_id": "x"}),
+        ("_SCHEMA_TOGGLE_BRANCH", {"component_id": "x", "active": True}),
+        ("_SCHEMA_SET_UPDATE_MODE", {"component_id": "x", "update_mode": "release"}),
+        ("_SCHEMA_CHANGE_BRANCH", {"component_id": "x", "new_branch": "dev"}),
+        ("_SCHEMA_GET_RELEASES", {"component_id": "x"}),
+    ]
+
+    @pytest.mark.parametrize("schema_name,extra", BRANCH_SCHEMAS)
+    @pytest.mark.parametrize("value", BAD)
+    def test_given_bad_branch__when_any_branch_service__then_schema_rejects(self, schema_name, extra, value):
         """
-        Given: 예전에 저장된 비정상 branch (기존 항목의 식별자)
-        When:  remove_repo 스키마
-        Then:  통과 — 정리(삭제)할 수 있어야 한다
+        Given: 잘못된 branch (식별자로 받는 서비스 포함)
+        When:  install/remove_repo/toggle_branch/set_update_mode/change_branch/get_releases 스키마
+        Then:  모두 vol.Invalid (저장소 키로 쓰이거나 GitHub 요청에 들어가기 전에 거부)
         """
-        out = services._SCHEMA_REMOVE_REPO({"component_id": "x", "branch": value})
+        schema = getattr(services, schema_name)
+        with pytest.raises(vol.Invalid):
+            schema({**extra, "branch": value})
+
+    @pytest.mark.parametrize("schema_name,extra", BRANCH_SCHEMAS)
+    def test_given_unquoted_number_branch__when_any_branch_service__then_coerced_to_string(self, schema_name, extra):
+        """
+        Given: 자동화 YAML에서 따옴표 없이 쓴 숫자 branch (예: branch: 2024)
+        When:  branch를 받는 모든 서비스 스키마 (이전에는 cv.string이 문자열로 변환했다)
+        Then:  "2024"로 변환되어 통과한다 (기존 입력 호환 유지)
+        """
+        out = getattr(services, schema_name)({**extra, "branch": 2024})
+        assert out["branch"] == "2024"
+
+    @pytest.mark.parametrize("schema_name,extra", BRANCH_SCHEMAS)
+    @pytest.mark.parametrize("value", [None, [], {}, ["main"]])
+    def test_given_non_scalar_branch__when_any_branch_service__then_schema_rejects(self, schema_name, extra, value):
+        """Given: None/리스트/딕셔너리 branch / When: 스키마 / Then: vol.Invalid"""
+        with pytest.raises(vol.Invalid):
+            getattr(services, schema_name)({**extra, "branch": value})
+
+    @pytest.mark.parametrize("schema_name,extra", BRANCH_SCHEMAS)
+    @pytest.mark.parametrize("value", ["main", "feature/x", "release-1.2", "fix/a#b", "v1.0.0"])
+    def test_given_normal_branch__when_any_branch_service__then_schema_accepts(self, schema_name, extra, value):
+        """Given: 정상 브랜치명 / When: branch를 받는 모든 서비스 스키마 / Then: 통과"""
+        out = getattr(services, schema_name)({**extra, "branch": value})
         assert out["branch"] == value
 
 

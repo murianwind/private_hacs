@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -11,7 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .const import CONF_GITHUB_TOKEN, CONF_REPOS, DOMAIN
 from .coordinator import PrivateHacsCoordinator
 from .github import GitHubClient
-from .helpers import normalize_repo_config
+from .helpers import drop_invalid_branch_entries, normalize_repo_config
 from .panel import async_remove_panel, async_setup_panel
 from .services import async_register_services, async_unregister_services
 from .store import RepositoryStore
@@ -21,17 +22,49 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS = ["update"]
 
 
+def _cleanup_invalid_branches(hass: HomeAssistant, repos: list[dict]) -> list[dict]:
+    """비정상 branch가 저장된 예전 항목을 걸러 낸 목록을 돌려준다.
+
+    모든 서비스가 이런 branch를 거부하므로 서비스로는 지울 수 없다. 제거한 항목은
+    경고 로그와 지속 알림으로 알린다. 설정 저장은 호출부가 정규화와 함께 한 번에 하고,
+    엔티티 레지스트리 정리는 _async_cleanup_legacy_entities가 맡는다.
+    (remove_repo와 같게 저장소(store) 데이터는 남긴다.)
+    """
+    kept, dropped = drop_invalid_branch_entries(repos)
+    if not dropped:
+        return repos
+
+    lines = []
+    for r in dropped:
+        _LOGGER.warning(
+            "Private HACS: 비정상 branch가 저장된 항목을 제거합니다: %s@%r (repo=%s)",
+            r.get("component_id"), r.get("branch", "main"), r.get("repo"),
+        )
+        lines.append(
+            f"- {r.get('component_id')} (repo: {r.get('repo')}, branch: {r.get('branch', 'main')!r})"
+        )
+    persistent_notification.async_create(
+        hass,
+        "저장된 branch 값이 올바르지 않은 항목을 Private HACS 설정에서 제거했습니다. "
+        "필요하면 올바른 branch로 다시 등록해 주세요.\n" + "\n".join(lines),
+        title="Private HACS",
+        notification_id=f"{DOMAIN}_removed_invalid_branches",
+    )
+    return kept
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     token: str | None = entry.data.get(CONF_GITHUB_TOKEN)
     repos: list[dict] = entry.data.get(CONF_REPOS, [])
 
-    # active 필드가 없는 기존 항목을 정규화해서 저장
-    repos = normalize_repo_config(repos)
-    if repos != entry.data.get(CONF_REPOS, []):
+    # active 필드가 없는 기존 항목 정규화 + 비정상 branch 항목 정리를 한 번에 저장
+    stored = entry.data.get(CONF_REPOS, [])
+    repos = _cleanup_invalid_branches(hass, normalize_repo_config(repos))
+    if repos != stored:
         hass.config_entries.async_update_entry(
             entry, data={**entry.data, CONF_REPOS: repos}
         )
-        _LOGGER.info("Private HACS: normalized %d repo entries with missing 'active' field", len(repos))
+        _LOGGER.info("Private HACS: normalized/cleaned repo entries (%d remaining)", len(repos))
 
     session = async_get_clientsession(hass)
     github = GitHubClient(token=token, session=session)
