@@ -694,7 +694,9 @@ async function fetchRepos() {
       let component_id;
       const uid = hacsEntities[s.entity_id];
 
-      if (branch) {
+      if (a.component_id && branch) {
+        component_id = a.component_id;
+      } else if (branch) {
         component_id = s.entity_id.replace(/^update\./, '').replace(/_update$/, '');
         const suffix = '_' + branch;
         if (component_id.endsWith(suffix)) component_id = component_id.slice(0, -suffix.length);
