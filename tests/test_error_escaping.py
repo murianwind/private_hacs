@@ -29,16 +29,14 @@ CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.whi
 HAS_PLAYWRIGHT = importlib.util.find_spec("playwright") is not None
 IN_CI = os.environ.get("CI", "").lower() == "true"
 
-if IN_CI:
-    assert HAS_PLAYWRIGHT, "CI에 playwright가 설치돼 있지 않다 (requirements-test.txt 확인)"
-    assert CHROME, "CI에서 Chrome/Chromium을 찾을 수 없다"
-    _browser_mark = []
-else:
-    _browser_mark = [
-        pytest.mark.skipif(
-            not (HAS_PLAYWRIGHT and CHROME), reason="playwright 또는 Chrome/Chromium이 없다"
-        )
-    ]
+# 브라우저 테스트만 도구 유무의 영향을 받는다. 정적 검사는 어디서든 실행된다.
+# 도구가 없으면 로컬에서는 skip, CI에서는 아래 rendered 픽스처가 명확한 메시지로 실패시킨다.
+_browser_mark = [
+    pytest.mark.skipif(
+        not IN_CI and not (HAS_PLAYWRIGHT and CHROME),
+        reason="playwright 또는 Chrome/Chromium이 없다",
+    )
+]
 
 PAYLOAD = '<img src=x onerror="window.__pwned_err=1">'
 
@@ -180,6 +178,9 @@ CASES = {
 
 @pytest.fixture(scope="module")
 def rendered():
+    if IN_CI:
+        assert HAS_PLAYWRIGHT, "CI에 playwright가 설치돼 있지 않다 (requirements-test.txt 확인)"
+        assert CHROME, "CI에서 Chrome/Chromium을 찾을 수 없다"
     job = {"chrome": CHROME, "cases": CASES}
     proc = subprocess.run(
         [sys.executable, "-c", _RUNNER], input=json.dumps(job),
