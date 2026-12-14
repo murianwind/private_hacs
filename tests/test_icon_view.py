@@ -18,8 +18,10 @@ from aiohttp.test_utils import TestClient, TestServer
 from homeassistant.helpers.http import KEY_HASS
 
 from custom_components.private_hacs.panel import (
+    _ICON_VIEW_HASS_IDS,
     _REGISTERED_HASS_IDS,
     PrivateHacsIconView,
+    async_remove_panel,
     async_setup_panel,
 )
 
@@ -153,6 +155,41 @@ class TestIconView:
 
 
     @pytest.mark.asyncio
+    async def test_given_symlinked_component_dir_outside_config__when_requested__then_404(
+        self, socket_enabled, custom_components, tmp_path
+    ):
+        """
+        Given: custom_components/linked 가 설정 디렉터리 밖 디렉터리를 가리키는 심볼릭 링크
+               (이전 정적 경로도 follow_symlinks=False라 같은 경우를 제공하지 않았다)
+        When:  그 컴포넌트의 아이콘을 요청한다
+        Then:  404 — 링크된 컴포넌트는 지원하지 않는 것이 의도된 동작이다
+        """
+        outside = tmp_path / "outside" / "brand"
+        outside.mkdir(parents=True)
+        (outside / "icon.png").write_bytes(PNG)
+        (custom_components / "linked").symlink_to(tmp_path / "outside")
+
+        async with _serve(tmp_path) as client:
+            resp = await client.get("/private_hacs_icons/linked/brand/icon.png")
+
+            assert resp.status == 404
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("component_id", ["ＧＯＯＤ", "gööd", "good%00", "good%20"])
+    async def test_given_non_ascii_or_control_component_id__when_requested__then_404(
+        self, socket_enabled, tmp_path, custom_components, component_id
+    ):
+        """
+        Given: 전각/악센트 문자나 NUL·공백이 든 component_id
+        When:  요청한다
+        Then:  404 (is_valid_component_id의 ASCII 규칙대로 처리된다)
+        """
+        async with _serve(tmp_path) as client:
+            resp = await client.get(f"/private_hacs_icons/{component_id}/brand/icon.png")
+
+            assert resp.status == 404
+
+    @pytest.mark.asyncio
     async def test_given_unsafe_but_existing_dir_name__when_requested__then_404(
         self, socket_enabled, custom_components, tmp_path
     ):
@@ -172,6 +209,27 @@ class TestIconView:
 
 
 class TestPanelRegistration:
+    @pytest.mark.asyncio
+    async def test_given_setup_remove_setup__when_re_registered__then_icon_view_registered_once(self, tmp_path):
+        """
+        Given: 설정 → 제거 → 재설정 순서로 호출 (엔트리 재로드)
+        When:  async_setup_panel을 다시 호출
+        Then:  뷰는 한 번만 등록된다 (HA 라우터는 뷰를 제거할 수 없고,
+               같은 경로를 두 번 등록하면 RuntimeError가 난다)
+        """
+        _REGISTERED_HASS_IDS.clear()
+        _ICON_VIEW_HASS_IDS.clear()
+        hass = _hass(tmp_path)
+
+        with patch("custom_components.private_hacs.panel.async_ensure_frontend_assets", AsyncMock()), \
+             patch("custom_components.private_hacs.panel.async_register_panel", AsyncMock()), \
+             patch("custom_components.private_hacs.panel.frontend_remove_panel"):
+            await async_setup_panel(hass)
+            await async_remove_panel(hass)
+            await async_setup_panel(hass)
+
+        assert hass.http.register_view.call_count == 1
+
     @pytest.mark.asyncio
     async def test_given_setup__when_registered__then_no_static_path_for_custom_components(self, tmp_path):
         """
