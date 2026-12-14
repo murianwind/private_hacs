@@ -3,7 +3,8 @@ tests/test_workflow_pinning.py
 워크플로 외부 액션 고정 테스트 (이슈 #49) — Given/When/Then(BDD) 형식
 
 hacs/action을 움직이는 브랜치(@main)로 참조하면 검증 규칙이 예고 없이 바뀌고,
-외부 액션의 변경이 그대로 실행된다. 커밋 SHA로 고정하고 Dependabot으로 갱신한다.
+외부 액션의 변경이 그대로 실행된다. 버전 태그(@v4 등)도 옮겨질 수 있으므로
+모든 외부 액션을 커밋 SHA로 고정하고 Dependabot으로 갱신한다.
 """
 from __future__ import annotations
 
@@ -45,6 +46,24 @@ class TestHacsActionPinned:
 
         assert refs, "hacs/action 단계가 없다"
         assert all(SHA_RE.fullmatch(ref) for ref in refs), refs
+
+
+class TestAllActionsPinned:
+
+    def test_given_all_workflows__when_read_external_actions__then_pinned_to_commit_sha(self):
+        """
+        Given: 저장소의 모든 워크플로
+        When:  외부 액션 참조를 모두 읽는다 (저장소 안의 ./ 액션은 제외)
+        Then:  모두 버전 태그가 아닌 40자리 커밋 SHA로 고정돼 있다
+        """
+        unpinned = [
+            f"{workflow.name}: {u}"
+            for workflow in sorted(WORKFLOWS.glob("*.y*ml"))
+            for u in _uses(workflow)
+            if not u.startswith("./") and not SHA_RE.fullmatch(u.split("@", 1)[-1])
+        ]
+
+        assert unpinned == []
 
 
 class TestDependabot:
