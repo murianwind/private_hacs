@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -123,12 +124,21 @@ class TestRegistry:
 
 
 def _panel_function(html: str, name: str) -> str:
-    """panel.html에서 최상위 함수 하나의 소스를 꺼낸다 (다음 줄 맨 앞의 '}'까지)."""
-    start = html.find(name)
-    assert start != -1, f"panel.html에서 {name}를 찾을 수 없다"
-    end = html.find("\n}\n", start)
+    """panel.html에서 최상위 함수 하나의 소스를 꺼낸다.
+
+    시작은 줄 맨 앞의 함수 선언으로 찾으므로 주석 속 같은 이름에 걸리지 않는다.
+    끝은 그 뒤 첫 번째 '줄 맨 앞의 }'이다. 함수 안에 그런 줄(예: 템플릿 리터럴)이
+    생겨 중간에서 잘리면 중괄호 수가 맞지 않으므로 바로 실패시킨다.
+    """
+    match = re.search(rf"^(?:async\s+)?function\s+{re.escape(name)}\s*\(", html, re.M)
+    assert match, f"panel.html에서 함수 {name}의 선언을 찾을 수 없다"
+    end = html.find("\n}\n", match.start())
     assert end != -1, f"panel.html에서 {name}의 끝을 찾을 수 없다"
-    return html[start:end + 3]
+    source = html[match.start():end + 3]
+    assert source.count("{") == source.count("}"), (
+        f"{name}를 꺼낸 범위의 중괄호 수가 맞지 않는다 (함수가 중간에서 잘렸을 수 있다)"
+    )
+    return source
 
 
 def _run_panel_parser(cases: list[dict]) -> list:
@@ -201,8 +211,8 @@ class TestPanelFetchRepos:
         assert NODE, "CI에서 node를 찾을 수 없다 (패널 목록 테스트 필수)"
         html = PANEL.read_text(encoding="utf-8")
         script = "\n".join([
-            _panel_function(html, "function parseEntityIdentity("),
-            _panel_function(html, "async function fetchRepos("),
+            _panel_function(html, "parseEntityIdentity"),
+            _panel_function(html, "fetchRepos"),
             """
             const fixtures = JSON.parse(process.argv[1]);
             async function wsSend(msg) {
@@ -240,8 +250,8 @@ class TestPanelRegisteredAfterEntities:
         """
         Given: 통합 설정(async_setup_entry)
         When:  설정을 실행한다
-        Then:  업데이트 엔티티를 먼저 추가하고 그다음에 패널을 등록한다
-               (패널이 보일 때는 엔티티가 이미 branch 속성을 가진 상태다)
+        Then:  플랫폼 설정(async_forward_entry_setups)을 먼저 호출하고
+               그다음에 패널을 등록한다 (호출 순서만 확인한다)
         """
         order: list[str] = []
         entry = MagicMock()
