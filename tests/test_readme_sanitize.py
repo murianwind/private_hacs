@@ -138,7 +138,7 @@ class TestSanitizeOptions:
         forbid_tags = re.search(r"FORBID_TAGS:\s*\[([^\]]*)\]", html)
         forbid_attr = re.search(r"FORBID_ATTR:\s*\[([^\]]*)\]", html)
         assert forbid_tags and forbid_attr, "sanitize 옵션이 없다"
-        for tag in ("style", "form", "input", "button", "textarea", "select", "option"):
+        for tag in ("style", "form", "input", "button", "textarea", "select", "option", "video", "audio", "source", "dialog"):
             assert f"'{tag}'" in forbid_tags.group(1), tag
         for attr in ("style", "class", "id", "name"):
             assert f"'{attr}'" in forbid_attr.group(1), attr
