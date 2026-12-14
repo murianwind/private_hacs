@@ -108,3 +108,52 @@ class TestLegacyMarkedCleanup:
             await async_ensure_frontend_assets(hass)
 
         assert os.path.isfile(tmp_path / "frontend" / "js" / "panel.js")
+
+    @pytest.mark.asyncio
+    async def test_given_pinned_marked_present__when_ensure_assets__then_pinned_file_untouched(self, tmp_path):
+        """
+        Given: 자기 재설치 후 git 내용으로 복원된 고정 marked.umd.js가 있음
+        When:  async_ensure_frontend_assets 호출
+        Then:  고정 파일은 삭제·변경되지 않는다 (정리 대상은 옛 marked.min.js뿐)
+        """
+        js_dir = tmp_path / "frontend" / "js"
+        js_dir.mkdir(parents=True)
+        pinned = js_dir / "marked.umd.js"
+        pinned.write_text("// pinned")
+        hass = MagicMock()
+
+        async def run(fn, *args):
+            return fn(*args)
+
+        hass.async_add_executor_job = run
+
+        with patch("custom_components.private_hacs.panel.os.path.dirname", return_value=str(tmp_path)):
+            await async_ensure_frontend_assets(hass)
+
+        assert pinned.read_text() == "// pinned"
+
+    @pytest.mark.asyncio
+    async def test_given_legacy_file_cannot_be_removed__when_ensure_assets__then_warns_and_continues(
+        self, tmp_path, caplog
+    ):
+        """
+        Given: 옛 marked.min.js 삭제가 PermissionError로 실패
+        When:  async_ensure_frontend_assets 호출
+        Then:  예외가 전파되지 않고 경고 로그만 남기며 panel.js 생성은 계속된다
+        """
+        js_dir = tmp_path / "frontend" / "js"
+        js_dir.mkdir(parents=True)
+        hass = MagicMock()
+
+        async def run(fn, *args):
+            return fn(*args)
+
+        hass.async_add_executor_job = run
+
+        with patch("custom_components.private_hacs.panel.os.path.dirname", return_value=str(tmp_path)), \
+             patch("custom_components.private_hacs.panel.os.remove", side_effect=PermissionError("denied")), \
+             caplog.at_level("WARNING"):
+            await async_ensure_frontend_assets(hass)
+
+        assert "marked.min.js 삭제 실패" in caplog.text
+        assert (js_dir / "panel.js").is_file()
