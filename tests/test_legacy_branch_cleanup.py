@@ -234,3 +234,39 @@ class TestSetupEntryIntegration:
 
         hass.config_entries.async_update_entry.assert_not_called()
         assert coord_cls.call_args.args[1] == [good]
+
+    @pytest.mark.asyncio
+    async def test_given_all_entries_invalid__when_setup_entry__then_empty_repos_and_one_notification(self):
+        """
+        Given: 모든 항목의 branch가 비정상인 설정
+        When:  async_setup_entry
+        Then:  repos=[]로 크래시 없이 설정되고, 설정은 빈 목록으로 갱신되며, 알림은 한 번 발생한다
+        """
+        from unittest.mock import AsyncMock
+
+        from custom_components.private_hacs import async_setup_entry
+
+        bad1 = {**_r("a"), "branch": ".."}
+        bad2 = {**_r("b"), "branch": ""}
+        hass = MagicMock()
+        hass.data = {}
+        hass.config_entries.async_forward_entry_setups = AsyncMock()
+        entry = MagicMock()
+        entry.entry_id = "e1"
+        entry.data = {CONF_REPOS: [bad1, bad2]}
+
+        with patch("custom_components.private_hacs.async_get_clientsession"), \
+             patch("custom_components.private_hacs.GitHubClient"), \
+             patch("custom_components.private_hacs.RepositoryStore") as store_cls, \
+             patch("custom_components.private_hacs.PrivateHacsCoordinator") as coord_cls, \
+             patch("custom_components.private_hacs.async_register_services"), \
+             patch("custom_components.private_hacs.async_setup_panel", AsyncMock()), \
+             patch("custom_components.private_hacs.persistent_notification.async_create") as notify, \
+             patch("custom_components.private_hacs._async_cleanup_legacy_entities"):
+            store_cls.return_value.async_load = AsyncMock()
+            coord_cls.return_value.async_config_entry_first_refresh = AsyncMock()
+            assert await async_setup_entry(hass, entry) is True
+
+        assert coord_cls.call_args.args[1] == []
+        hass.config_entries.async_update_entry.assert_called_once_with(entry, data={CONF_REPOS: []})
+        notify.assert_called_once()
