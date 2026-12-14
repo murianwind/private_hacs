@@ -1,3 +1,4 @@
 pytest-homeassistant-custom-component==0.13.316
 coverage
 pytest-cov
+playwright==1.63.0
