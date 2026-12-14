@@ -11,22 +11,38 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 DEPENDABOT = ROOT / ".github" / "dependabot.yml"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
+DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 
 def _uses(workflow: Path) -> list[str]:
+    """워크플로의 uses 참조를 모은다 (job 수준 재사용 워크플로와 step 액션)."""
     data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    return [
-        step["uses"]
-        for job in data["jobs"].values()
-        for step in job.get("steps", [])
-        if "uses" in step
-    ]
+    refs: list[str] = []
+    for job in data["jobs"].values():
+        if "uses" in job:
+            refs.append(job["uses"])
+        refs.extend(step["uses"] for step in job.get("steps", []) if "uses" in step)
+    return refs
+
+
+def _is_pinned(ref: str) -> bool:
+    """참조가 바뀌지 않는 값으로 고정됐는지 본다.
+
+    저장소 안 액션(./)은 대상이 아니다. docker 이미지는 다이제스트로,
+    그 밖의 액션과 재사용 워크플로는 40자리 커밋 SHA로 고정해야 한다.
+    """
+    if ref.startswith("./"):
+        return True
+    if ref.startswith("docker://"):
+        return bool(DIGEST_RE.search(ref))
+    return bool(SHA_RE.fullmatch(ref.rpartition("@")[2]))
 
 
 class TestHacsActionPinned:
@@ -54,16 +70,63 @@ class TestAllActionsPinned:
         """
         Given: 저장소의 모든 워크플로
         When:  외부 액션 참조를 모두 읽는다 (저장소 안의 ./ 액션은 제외)
-        Then:  모두 버전 태그가 아닌 40자리 커밋 SHA로 고정돼 있다
+        Then:  모두 버전 태그가 아닌 커밋 SHA(docker는 다이제스트)로 고정돼 있다
         """
         unpinned = [
             f"{workflow.name}: {u}"
             for workflow in sorted(WORKFLOWS.glob("*.y*ml"))
             for u in _uses(workflow)
-            if not u.startswith("./") and not SHA_RE.fullmatch(u.split("@", 1)[-1])
+            if not _is_pinned(u)
         ]
 
         assert unpinned == []
+
+
+class TestPinCheckLogic:
+    """고정 검사 로직 자체가 미고정 참조를 놓치지 않는지 확인한다."""
+
+    @pytest.mark.parametrize(
+        ("ref", "pinned"),
+        [
+            ("foo/bar@v1", False),
+            ("foo/bar@main", False),
+            ("foo/bar@" + "a" * 40, True),
+            ("./.github/actions/local", True),
+            ("docker://alpine:3.20", False),
+            ("docker://alpine@sha256:" + "b" * 64, True),
+        ],
+    )
+    def test_given_reference__when_check_pinned__then_only_sha_pins_pass(self, ref, pinned):
+        """
+        Given: 워크플로의 uses 참조 하나
+        When:  고정 여부를 검사한다
+        Then:  커밋 SHA(액션)나 다이제스트(docker)로 고정된 것과 저장소 안 액션만 통과한다
+        """
+        assert _is_pinned(ref) is pinned
+
+    def test_given_job_level_reusable_workflow__when_collect_uses__then_included(self, tmp_path):
+        """
+        Given: job 수준에서 재사용 워크플로를 부르는 워크플로
+        When:  uses 참조를 모은다
+        Then:  step의 액션과 함께 job 수준 참조도 모인다
+        """
+        workflow = tmp_path / "ci.yml"
+        workflow.write_text(
+            "on: push\n"
+            "jobs:\n"
+            "  call:\n"
+            "    uses: foo/shared/.github/workflows/ci.yml@v1\n"
+            "  build:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: foo/bar@v2\n",
+            encoding="utf-8",
+        )
+
+        assert sorted(_uses(workflow)) == [
+            "foo/bar@v2",
+            "foo/shared/.github/workflows/ci.yml@v1",
+        ]
 
 
 class TestDependabot:
