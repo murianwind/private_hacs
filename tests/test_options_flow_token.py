@@ -105,3 +105,58 @@ class TestOptionsFlowTokenReload:
         assert result["errors"] == {CONF_GITHUB_TOKEN: "invalid_token"}
         flow.hass.config_entries.async_update_entry.assert_not_called()
         flow.hass.config_entries.async_schedule_reload.assert_not_called()
+
+    async def test_given_token__when_blank_spaces_submitted__then_cleared_and_reloaded(self):
+        """
+        Given: 'old' 토큰으로 설정된 entry
+        When:  공백만 있는 토큰을 저장한다
+        Then:  공백을 지운 빈 값으로 보아 None으로 저장하고 다시 로드한다
+        """
+        flow, entry = _make_flow("old")
+
+        await _submit(flow, "   ")
+
+        flow.hass.config_entries.async_update_entry.assert_called_once_with(
+            entry, data={CONF_GITHUB_TOKEN: None, CONF_REPOS: []}
+        )
+        flow.hass.config_entries.async_schedule_reload.assert_called_once_with("test_entry_id")
+
+    async def test_given_no_token__when_new_token_saved__then_entry_reloaded(self):
+        """
+        Given: 토큰 없이(None) 설정된 entry
+        When:  유효한 'new' 토큰을 저장한다
+        Then:  entry를 다시 로드한다
+        """
+        flow, _entry = _make_flow(None)
+
+        await _submit(flow, "new")
+
+        flow.hass.config_entries.async_schedule_reload.assert_called_once_with("test_entry_id")
+
+    async def test_given_entry_changed_after_form_opened__when_saved__then_compared_with_latest_token(self):
+        """
+        Given: 폼을 연 뒤 다른 곳에서 토큰이 'new'로 바뀌었다
+        When:  폼에서 'new'를 저장한다
+        Then:  저장 직전 값과 같으므로 다시 로드하지 않는다
+        """
+        flow, entry = _make_flow("old")
+        await flow.async_step_init(None)
+        entry.data = {CONF_GITHUB_TOKEN: "new", CONF_REPOS: []}
+
+        await _submit(flow, "new")
+
+        flow.hass.config_entries.async_schedule_reload.assert_not_called()
+
+    async def test_given_options__when_form_first_opened__then_nothing_saved(self):
+        """
+        Given: 'old' 토큰으로 설정된 entry
+        When:  옵션 폼을 처음 연다 (user_input 없음)
+        Then:  폼만 보여 주고 저장하거나 다시 로드하지 않는다
+        """
+        flow, _entry = _make_flow("old")
+
+        result = await flow.async_step_init(None)
+
+        assert result["type"] == "form"
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+        flow.hass.config_entries.async_schedule_reload.assert_not_called()
