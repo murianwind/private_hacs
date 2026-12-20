@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -246,14 +249,50 @@ def test_given_release_workflow__when_read__then_inputs_are_not_interpolated_int
         assert "${{ steps." not in script
 
 
-def test_given_release_workflow__when_tag_check_fails__then_only_404_means_tag_is_absent():
+@pytest.mark.parametrize(
+    "gh_output, gh_exit, expected_exit, expected_message",
+    [
+        ('{"ref": "refs/tags/v3.0.5"}', 0, 1, "이미 있습니다"),
+        ("gh: Not Found (HTTP 404)", 1, 0, None),
+        ("gh: Resource not accessible by integration (HTTP 403)", 1, 1, "확인하지 못했습니다"),
+        ("error connecting to api.github.com", 1, 1, "확인하지 못했습니다"),
+    ],
+    ids=["tag-exists", "not-found", "forbidden", "network"],
+)
+def test_given_gh_result__when_tag_check_step_runs__then_continues_only_on_404(
+    tmp_path, gh_output, gh_exit, expected_exit, expected_message
+):
     """
-    Given: 릴리스 워크플로의 태그 확인 단계
-    When:  태그 조회가 실패함
-    Then:  404일 때만 "태그 없음"으로 보고 계속하고, 권한·네트워크 오류 등은 실패로 멈춤
-           (gh release create는 기존 태그를 재사용하므로 이 확인이 중복 릴리스를 막는 장치)
+    Given: 태그 조회(gh api)의 결과 (있음, 404, 권한 오류, 네트워크 오류)
+    When:  워크플로의 태그 확인 단계 셸 스크립트를 gh 스텁으로 실행
+    Then:  404일 때만 계속하고(종료 0), 나머지는 ::error::를 남기고 멈춤(종료 1)
     """
     steps = {s["name"]: s for s in _workflow()["jobs"]["release"]["steps"]}
     script = steps["Stop if the tag already exists"]["run"]
-    assert "HTTP 404" in script
-    assert "2>/dev/null" not in script
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "gh"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' {shlex.quote(gh_output)} >&2\n"
+        f"exit {gh_exit}\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "TAG": "v3.0.5",
+        "GITHUB_REPOSITORY": "Murianwind/private_hacs",
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == expected_exit
+    if expected_message:
+        assert "::error::" in result.stdout
+        assert expected_message in result.stdout
+    else:
+        assert "::error::" not in result.stdout
