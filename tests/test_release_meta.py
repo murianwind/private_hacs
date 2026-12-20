@@ -65,7 +65,7 @@ def test_given_version_matching_manifest__when_checked__then_returns_tag(manifes
 
 @pytest.mark.parametrize(
     "given",
-    ["", "3.0", "3.0.5.1", "3.0.x", "03.0.5", "3.0.5-beta", "3.0.5\n3.0.6", "latest"],
+    ["", "3.0", "3.0.5.1", "3.0.x", "03.0.5", "3.0.5-beta", "3.0.5\n3.0.6", "latest", "３.0.5", "3.0.1５"],
 )
 def test_given_malformed_version__when_checked__then_rejected(manifest, given):
     """
@@ -85,6 +85,27 @@ def test_given_version_differs_from_manifest__when_checked__then_rejected(manife
     """
     with pytest.raises(release_meta.ReleaseInputError, match=r"3\.0\.4.*3\.0\.5|3\.0\.5.*3\.0\.4"):
         release_meta.release_tag("3.0.5", manifest("3.0.4"))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"domain": "private_hacs"}',             # version 없음
+        '{"domain": "private_hacs", "version": 3}',  # 문자열이 아님
+        '{"domain": ',                            # 깨진 JSON
+    ],
+    ids=["missing", "not-string", "broken-json"],
+)
+def test_given_unreadable_manifest_version__when_checked__then_rejected_with_readable_error(tmp_path, content):
+    """
+    Given: manifest.json에 version이 없거나, 문자열이 아니거나, JSON이 깨짐
+    When:  릴리스 태그를 계산
+    Then:  트레이스백 대신 manifest.json을 가리키는 ReleaseInputError로 거부
+    """
+    path = tmp_path / "manifest.json"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(release_meta.ReleaseInputError, match="manifest.json"):
+        release_meta.release_tag("3.0.5", path)
 
 
 def test_given_repository_manifest__when_read__then_version_is_semver():
@@ -165,6 +186,19 @@ def test_given_invalid_inputs__when_main_runs__then_reports_error_and_writes_not
     assert not output.exists()
 
 
+def test_given_no_github_output__when_main_runs__then_reports_error(manifest, monkeypatch, capsys):
+    """
+    Given: GITHUB_OUTPUT 환경 변수가 없음 (Actions 밖에서 실행)
+    When:  스크립트를 실행
+    Then:  KeyError 대신 ::error:: 줄을 출력하고 1을 돌려줌
+    """
+    monkeypatch.setenv("RELEASE_VERSION", "3.0.5")
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+
+    assert release_meta.main(manifest("3.0.5")) == 1
+    assert "GITHUB_OUTPUT" in capsys.readouterr().out
+
+
 # ══════════════════════════════════════════════════════════════════════
 # 워크플로 보안 설정
 # ══════════════════════════════════════════════════════════════════════
@@ -210,3 +244,16 @@ def test_given_release_workflow__when_read__then_inputs_are_not_interpolated_int
         assert "${{ inputs." not in script
         assert "${{ github.event.inputs." not in script
         assert "${{ steps." not in script
+
+
+def test_given_release_workflow__when_tag_check_fails__then_only_404_means_tag_is_absent():
+    """
+    Given: 릴리스 워크플로의 태그 확인 단계
+    When:  태그 조회가 실패함
+    Then:  404일 때만 "태그 없음"으로 보고 계속하고, 권한·네트워크 오류 등은 실패로 멈춤
+           (gh release create는 기존 태그를 재사용하므로 이 확인이 중복 릴리스를 막는 장치)
+    """
+    steps = {s["name"]: s for s in _workflow()["jobs"]["release"]["steps"]}
+    script = steps["Stop if the tag already exists"]["run"]
+    assert "HTTP 404" in script
+    assert "2>/dev/null" not in script

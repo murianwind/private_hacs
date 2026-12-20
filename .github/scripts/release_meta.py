@@ -16,7 +16,8 @@ import re
 import sys
 from pathlib import Path
 
-SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+# \d는 전각 숫자 등 유니코드 숫자도 받으므로 ASCII 숫자만 쓴다.
+SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 MANIFEST = (
     Path(__file__).resolve().parents[2]
     / "custom_components" / "private_hacs" / "manifest.json"
@@ -34,13 +35,24 @@ def release_tag(version: str, manifest_path: Path = MANIFEST) -> str:
         raise ReleaseInputError(
             f"버전 형식이 올바르지 않습니다: {version!r} (예: 3.0.5)"
         )
-    manifest_version = json.loads(manifest_path.read_text(encoding="utf-8")).get("version")
+    manifest_version = _manifest_version(manifest_path)
     if manifest_version != normalized:
         raise ReleaseInputError(
             f"manifest.json의 version({manifest_version})과 입력한 버전({normalized})이 다릅니다. "
             "manifest.json의 버전을 먼저 올리고 main에 머지한 뒤 실행하세요."
         )
     return f"v{normalized}"
+
+
+def _manifest_version(manifest_path: Path) -> str:
+    """manifest.json의 version 문자열을 읽습니다."""
+    try:
+        version = json.loads(manifest_path.read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError, AttributeError) as err:
+        raise ReleaseInputError(f"manifest.json을 읽을 수 없습니다: {err}") from err
+    if not isinstance(version, str):
+        raise ReleaseInputError(f"manifest.json의 version이 문자열이 아닙니다: {version!r}")
+    return version
 
 
 def release_title(tag: str, summary: str) -> str:
@@ -52,13 +64,16 @@ def release_title(tag: str, summary: str) -> str:
 
 
 def main(manifest_path: Path = MANIFEST) -> int:
+    output_path = os.environ.get("GITHUB_OUTPUT")
     try:
+        if not output_path:
+            raise ReleaseInputError("GITHUB_OUTPUT이 없습니다. GitHub Actions에서 실행하세요.")
         tag = release_tag(os.environ.get("RELEASE_VERSION", ""), manifest_path)
         title = release_title(tag, os.environ.get("RELEASE_SUMMARY", ""))
     except ReleaseInputError as err:
         print(f"::error::{err}")
         return 1
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+    with open(output_path, "a", encoding="utf-8") as out:
         out.write(f"tag={tag}\ntitle={title}\n")
     return 0
 

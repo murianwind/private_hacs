@@ -44,13 +44,19 @@ jobs:
           RELEASE_SUMMARY: ${{ inputs.summary }}
         run: python3 .github/scripts/release_meta.py
 
+      # gh release create는 같은 이름의 태그가 있으면 그 태그를 그대로 쓰므로
+      # 여기서 막는다. 404일 때만 "태그 없음"으로 보고, 그 밖의 실패는 멈춘다.
       - name: Stop if the tag already exists
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --silent 2>/dev/null; then
+          if result=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1); then
             echo "::error::태그 ${TAG}가 이미 있습니다. manifest.json의 버전을 올린 뒤 다시 실행하세요."
+            exit 1
+          fi
+          if ! grep -q "HTTP 404" <<< "${result}"; then
+            echo "::error::태그 ${TAG}를 확인하지 못했습니다: ${result}"
             exit 1
           fi
 
