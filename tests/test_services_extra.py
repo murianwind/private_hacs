@@ -283,6 +283,28 @@ class TestDoGetReadme:
 
         assert result["content"] == "README 내용을 찾을 수 없습니다."
 
+    @pytest.mark.asyncio
+    async def test_given_github_raises__when_get_readme__then_raises_error_instead_of_content(self):
+        """
+        Given: README 조회 중 GitHub 호출이 예외 발생 (이슈 #61)
+        When:  _do_get_readme 호출
+        Then:  오류 문구를 content에 담아 성공으로 돌려주지 않고,
+               다른 get_* 서비스처럼 HomeAssistantError를 던짐
+        """
+        repos = [make_repo_item(branch="main")]
+        store = make_store()
+        github = AsyncMock()
+        github.get_readme = AsyncMock(side_effect=RuntimeError("boom"))
+
+        coord = MagicMock()
+        coord.repos = list(repos)
+        coord.data = {make_entry_key("private_hacs", "main"): {"repo": "Murianwind/private_hacs"}}
+
+        hass, _, _, _ = make_hass_for_services(repos, store, github, coord, coord.data)
+
+        with pytest.raises(HomeAssistantError, match="README 조회 실패"):
+            await _do_get_readme(hass, "Murianwind/private_hacs", "main")
+
 
 # ══════════════════════════════════════════════════════════════════════
 # 에러 핸들링 분기 추가 커버리지

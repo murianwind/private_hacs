@@ -935,10 +935,9 @@ async def _do_get_readme(hass: HomeAssistant, repo: str, branch: str) -> Service
     github = ed["github"]
     try:
         content = await github.get_readme(repo, branch)
-        return {"content": content or "README 내용을 찾을 수 없습니다."}
     except Exception as exc:
-        _LOGGER.error("Failed to fetch README for %s: %s", repo, exc)
-        return {"content": f"README 로드 중 오류 발생: {exc}"}
+        raise HomeAssistantError(f"README 조회 실패: {exc}") from exc
+    return {"content": content or "README 내용을 찾을 수 없습니다."}
 
 
 async def _do_get_releases(
