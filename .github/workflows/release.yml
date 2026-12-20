@@ -1,0 +1,76 @@
+name: Release
+
+# main의 현재 커밋으로 태그와 GitHub Release를 만든다. 수동 실행 전용이다.
+# manifest.json의 version을 먼저 올려 main에 머지한 뒤, 같은 버전으로 실행한다.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "릴리스 버전 (manifest.json의 version과 같아야 함, 예: 3.0.5)"
+        required: true
+        type: string
+      summary:
+        description: "제목에 붙일 한 줄 요약 (비우면 제목은 v버전만)"
+        required: false
+        type: string
+      notes:
+        description: "릴리스 노트 (마크다운, 비우면 GitHub가 PR 목록으로 자동 작성)"
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check version and build title
+        id: meta
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SUMMARY: ${{ inputs.summary }}
+        run: python3 .github/scripts/release_meta.py
+
+      - name: Stop if the tag already exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --silent 2>/dev/null; then
+            echo "::error::태그 ${TAG}가 이미 있습니다. manifest.json의 버전을 올린 뒤 다시 실행하세요."
+            exit 1
+          fi
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TITLE: ${{ steps.meta.outputs.title }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          if [ -n "${NOTES//[[:space:]]/}" ]; then
+            printf '%s\n' "${NOTES}" > "${RUNNER_TEMP}/notes.md"
+            notes_args=(--notes-file "${RUNNER_TEMP}/notes.md")
+          else
+            notes_args=(--generate-notes)
+          fi
+          gh release create "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "${TITLE}" \
+            "${notes_args[@]}"
+          echo "### 릴리스 ${TAG} 생성" >> "${GITHUB_STEP_SUMMARY}"
+          echo "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "${GITHUB_STEP_SUMMARY}"
