@@ -4,6 +4,9 @@ helpers.py와 store.py 추가 커버리지
 """
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -78,37 +81,58 @@ def _make_store(data: dict) -> RepositoryStore:
     return store
 
 
-def test_store_get__given_component_exists__when_called__then_returns_all_branches():
-    """
-    Given: private_hacs에 main + test 브랜치 데이터
-    When:  get("private_hacs") 호출 (레거시 compat)
-    Then:  전체 브랜치 딕셔너리 반환
-    """
-    store = _make_store({
-        "private_hacs": {
-            "main": {"installed_version": "2.0.0"},
-            "test": {"installed_version": "1.0.0"},
-        }
-    })
-    result = store.get("private_hacs")
-    assert "main" in result
-    assert "test" in result
+def _attribute_call_names(source: str) -> set[str]:
+    """소스 코드에서 `<무엇이든>.이름(...)` 형태로 호출한 메서드 이름을 모은다.
 
-
-def test_store_all__given_multiple_components__when_called__then_returns_all():
+    수신자는 가리지 않는다(`store.x()`, `ed["store"].x()`, `self.x()` 모두 센다).
+    이름이 같은 다른 객체의 메서드도 함께 세므로, 사용처가 없는데 통과할 수는
+    있어도 사용 중인 메서드를 "사용처 없음"으로 잘못 실패시키지는 않는다.
     """
-    Given: 여러 컴포넌트 데이터
-    When:  all() 호출
-    Then:  전체 데이터 반환
-    """
-    data = {
-        "private_hacs": {"main": {"installed_version": "2.0.0"}},
-        "korea_gasapp": {"main": {"installed_version": "3.0.7"}},
+    return {
+        node.func.attr
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
     }
-    store = _make_store(data)
-    result = store.all()
-    assert "private_hacs" in result
-    assert "korea_gasapp" in result
+
+
+def _integration_call_names() -> set[str]:
+    pkg = Path(RepositoryStore.__module__.replace(".", "/")).parent
+    root = Path(__file__).resolve().parents[1] / pkg
+    names: set[str] = set()
+    for path in root.glob("*.py"):
+        names |= _attribute_call_names(path.read_text(encoding="utf-8"))
+    return names
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("store.async_remove(x)", "async_remove"),
+        ('ed["store"].async_remove(x)', "async_remove"),
+        ("self.store.get_branch(a, b)", "get_branch"),
+        ("await self.async_save()", "async_save"),
+    ],
+)
+def test_attribute_call_names__given_any_receiver__when_scanned__then_method_name_collected(source, expected):
+    """
+    Given: 변수에 담거나 dict에서 바로 꺼내는 등 여러 형태의 메서드 호출
+    When:  호출 이름을 모음
+    Then:  수신자 형태와 관계없이 메서드 이름이 잡힘
+    """
+    assert expected in _attribute_call_names(source)
+
+
+def test_store_public_methods__given_integration_code__when_scanned__then_every_method_has_a_caller():
+    """
+    Given: RepositoryStore의 공개 메서드 (사용처 없던 get()/all() 삭제, 이슈 #60)
+    When:  통합 코드의 메서드 호출 이름을 모음
+    Then:  모든 공개 메서드에 호출하는 곳이 있음 (사용처 없는 접근자가 다시 남지 않음)
+    """
+    public = {
+        name for name, value in vars(RepositoryStore).items()
+        if callable(value) and not name.startswith("_")
+    }
+    assert public - _integration_call_names() == set()
 
 
 @pytest.mark.asyncio
