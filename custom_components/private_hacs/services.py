@@ -1,6 +1,8 @@
 """Service handlers for Private HACS."""
 from __future__ import annotations
 
+import asyncio
+import functools
 import logging
 
 import voluptuous as vol
@@ -279,6 +281,39 @@ def _require_entry_data(hass: HomeAssistant) -> dict:
     return ed
 
 
+# ------------------------------------------------------------------
+# 변경 작업 직렬화
+# ------------------------------------------------------------------
+
+# hass.data[DOMAIN]은 entry_id → entry_data 구조이므로 락은 별도 키에 둔다.
+_MUTATION_LOCK_KEY = f"{DOMAIN}_mutation_lock"
+
+
+def _mutation_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """설치·삭제·저장소 변경 작업이 함께 쓰는 락을 돌려줍니다.
+
+    이 작업들은 await 사이에 entry.data, store, 설치 디렉터리를 읽고 쓰므로
+    한 번에 하나씩만 실행해야 한다. 서비스 호출과 update 엔티티의 설치가
+    같은 락을 쓰도록 hass 단위로 하나만 만든다. 통합을 다시 불러오는 동안
+    실행 중인 작업이 있을 수 있으므로 언로드 때 지우지 않는다.
+    """
+    return hass.data.setdefault(_MUTATION_LOCK_KEY, asyncio.Lock())
+
+
+def _serialized(func):
+    """변경 작업을 _mutation_lock 안에서 실행합니다.
+
+    락은 재진입되지 않으므로 이 데코레이터를 붙인 함수끼리는 서로 호출하지 않는다.
+    """
+
+    @functools.wraps(func)
+    async def wrapper(hass: HomeAssistant, *args, **kwargs):
+        async with _mutation_lock(hass):
+            return await func(hass, *args, **kwargs)
+
+    return wrapper
+
+
 
 # ------------------------------------------------------------------
 # Lovelace 리소스 자동 등록 — 프론트엔드 카드(plugin) 설치 전용
@@ -409,6 +444,7 @@ async def _remove_lovelace_resources(hass: HomeAssistant, component_id: str) -> 
 # Service implementations
 # ------------------------------------------------------------------
 
+@_serialized
 async def _do_install(
     hass: HomeAssistant, component_id: str, branch: str, ref: str | None = None
 ) -> None:
@@ -515,6 +551,7 @@ async def _do_install(
     await coordinator.async_refresh()
 
 
+@_serialized
 async def _do_uninstall(hass: HomeAssistant, component_id: str) -> None:
     """
     컴포넌트 파일을 삭제합니다.
@@ -563,6 +600,7 @@ async def _do_refresh(hass: HomeAssistant) -> None:
         await ed["coordinator"].async_refresh()
 
 
+@_serialized
 async def _do_add_repo(
     hass: HomeAssistant, repo: str, name: str, component_id: str, branch: str,
     update_mode: str = "release",
@@ -651,6 +689,7 @@ async def _do_add_repo(
         await coordinator.async_refresh()
 
 
+@_serialized
 async def _do_remove_repo(hass: HomeAssistant, component_id: str, branch: str) -> None:
     entry = _require_entry(hass)
     current_repos = _current_repos(entry)
@@ -708,6 +747,7 @@ async def _do_remove_repo(hass: HomeAssistant, component_id: str, branch: str) -
     _LOGGER.info("Repo unregistered (store kept): %s@%s", component_id, branch)
 
 
+@_serialized
 async def _do_toggle_branch(
     hass: HomeAssistant, component_id: str, branch: str, active: bool
 ) -> None:
@@ -755,6 +795,7 @@ async def _do_toggle_branch(
         await coordinator.async_refresh()
 
 
+@_serialized
 async def _do_set_update_mode(
     hass: HomeAssistant, component_id: str, branch: str, update_mode: str
 ) -> None:
@@ -800,6 +841,7 @@ async def _do_set_update_mode(
     _LOGGER.info("update_mode for %s@%s set to %s", component_id, branch, update_mode)
 
 
+@_serialized
 async def _do_change_branch(
     hass: HomeAssistant, component_id: str, branch: str, new_branch: str
 ) -> None:
