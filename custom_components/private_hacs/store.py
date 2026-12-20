@@ -87,11 +87,3 @@ class RepositoryStore:
 
     def installed_version(self, component_id: str, branch: str) -> str | None:
         return self.get_branch(component_id, branch).get("installed_version")
-
-    # Legacy compatibility (used by coordinator for initial load)
-    def get(self, component_id: str) -> dict:
-        """Return merged data for all branches (legacy compat)."""
-        return self._data.get(component_id, {})
-
-    def all(self) -> dict[str, dict]:
-        return dict(self._data)

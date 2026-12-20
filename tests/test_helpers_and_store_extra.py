@@ -78,37 +78,15 @@ def _make_store(data: dict) -> RepositoryStore:
     return store
 
 
-def test_store_get__given_component_exists__when_called__then_returns_all_branches():
+def test_store_legacy_accessors__given_store__when_inspected__then_get_and_all_are_removed():
     """
-    Given: private_hacs에 main + test 브랜치 데이터
-    When:  get("private_hacs") 호출 (레거시 compat)
-    Then:  전체 브랜치 딕셔너리 반환
+    Given: RepositoryStore (사용처가 없던 레거시 get()/all() 접근자, 이슈 #60)
+    When:  공개 메서드를 확인
+    Then:  get과 all이 없고, 브랜치 단위 접근자(get_branch)만 남아 있음
     """
-    store = _make_store({
-        "private_hacs": {
-            "main": {"installed_version": "2.0.0"},
-            "test": {"installed_version": "1.0.0"},
-        }
-    })
-    result = store.get("private_hacs")
-    assert "main" in result
-    assert "test" in result
-
-
-def test_store_all__given_multiple_components__when_called__then_returns_all():
-    """
-    Given: 여러 컴포넌트 데이터
-    When:  all() 호출
-    Then:  전체 데이터 반환
-    """
-    data = {
-        "private_hacs": {"main": {"installed_version": "2.0.0"}},
-        "korea_gasapp": {"main": {"installed_version": "3.0.7"}},
-    }
-    store = _make_store(data)
-    result = store.all()
-    assert "private_hacs" in result
-    assert "korea_gasapp" in result
+    assert not hasattr(RepositoryStore, "get")
+    assert not hasattr(RepositoryStore, "all")
+    assert callable(getattr(RepositoryStore, "get_branch", None))
 
 
 @pytest.mark.asyncio
