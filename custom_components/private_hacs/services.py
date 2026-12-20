@@ -297,7 +297,10 @@ def _mutation_lock(hass: HomeAssistant) -> asyncio.Lock:
     같은 락을 쓰도록 hass 단위로 하나만 만든다. 통합을 다시 불러오는 동안
     실행 중인 작업이 있을 수 있으므로 언로드 때 지우지 않는다.
     """
-    return hass.data.setdefault(_MUTATION_LOCK_KEY, asyncio.Lock())
+    lock = hass.data.get(_MUTATION_LOCK_KEY)
+    if lock is None:
+        lock = hass.data[_MUTATION_LOCK_KEY] = asyncio.Lock()
+    return lock
 
 
 def _serialized(func):
