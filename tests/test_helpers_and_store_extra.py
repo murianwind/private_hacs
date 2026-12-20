@@ -4,6 +4,9 @@ helpers.py와 store.py 추가 커버리지
 """
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -78,15 +81,42 @@ def _make_store(data: dict) -> RepositoryStore:
     return store
 
 
-def test_store_legacy_accessors__given_store__when_inspected__then_get_and_all_are_removed():
+def _store_method_calls() -> set[str]:
+    """통합 코드에서 RepositoryStore 인스턴스에 대해 호출한 메서드 이름을 모은다.
+
+    수신자가 `store`, `self.store`, `<...>.store`이거나 store.py 안의 `self`인
+    호출만 센다. `store_entry.get(...)` 같은 dict 호출은 세지 않는다.
     """
-    Given: RepositoryStore (사용처가 없던 레거시 get()/all() 접근자, 이슈 #60)
-    When:  공개 메서드를 확인
-    Then:  get과 all이 없고, 브랜치 단위 접근자(get_branch)만 남아 있음
+    pkg = Path(RepositoryStore.__module__.replace(".", "/")).parent
+    root = Path(__file__).resolve().parents[1] / pkg
+    called: set[str] = set()
+    for path in root.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            receiver = node.func.value
+            is_store = (
+                (isinstance(receiver, ast.Name) and receiver.id == "store")
+                or (isinstance(receiver, ast.Attribute) and receiver.attr == "store")
+                or (path.name == "store.py" and isinstance(receiver, ast.Name) and receiver.id == "self")
+            )
+            if is_store:
+                called.add(node.func.attr)
+    return called
+
+
+def test_store_public_methods__given_integration_code__when_scanned__then_every_method_has_a_caller():
     """
-    assert not hasattr(RepositoryStore, "get")
-    assert not hasattr(RepositoryStore, "all")
-    assert callable(getattr(RepositoryStore, "get_branch", None))
+    Given: RepositoryStore의 공개 메서드 (사용처 없던 get()/all() 삭제, 이슈 #60)
+    When:  통합 코드에서 store 인스턴스에 대한 메서드 호출을 모음
+    Then:  모든 공개 메서드에 호출하는 곳이 있음 (사용처 없는 접근자가 다시 남지 않음)
+    """
+    public = {
+        name for name, value in vars(RepositoryStore).items()
+        if callable(value) and not name.startswith("_")
+    }
+    assert public - _store_method_calls() == set()
 
 
 @pytest.mark.asyncio
