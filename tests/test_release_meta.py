@@ -23,6 +23,7 @@ import yaml
 ROOT = Path(__file__).parent.parent
 SCRIPT = ROOT / ".github" / "scripts" / "release_meta.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+MANIFEST_PATH = "custom_components/private_hacs/manifest.json"
 
 
 def _load_script():
@@ -379,7 +380,7 @@ def test_given_release_workflow__when_steps_read__then_main_moves_only_after_rel
     names = [s.get("name") for s in steps]
     order = [
         "Decide the new version and update manifest.json",
-        "Stop if there are no new commits since the last release",
+        "Stop if there are no new changes since the last release",
         "Stop if the tag already exists",
         "Create the version commit",
         "Stop if main moved during the run",
@@ -440,30 +441,79 @@ def test_given_gh_result__when_tag_check_step_runs__then_continues_only_on_404(
 
 
 @pytest.mark.parametrize(
-    "prev_tag, ahead_by, expected_exit",
+    "prev_tag, changed_files, expected_exit",
     [
-        ("", None, 0),          # 첫 릴리스: 비교하지 않음
-        ("v3.0.5", "3", 0),     # 새 커밋 있음
-        ("v3.0.5", "0", 1),     # 새 커밋 없음 (같은 내용으로 다음 버전을 또 내지 않음)
+        ("", None, 0),                                               # 첫 릴리스: 비교하지 않음
+        ("v3.0.5", ["custom_components/private_hacs/github.py"], 0),  # 코드 변경 있음
+        ("v3.0.5", [MANIFEST_PATH, "README.md"], 0),                 # manifest 말고도 바뀐 파일 있음
+        ("v3.0.5", [], 1),                                           # 새 커밋 없음
+        ("v3.0.5", [MANIFEST_PATH], 1),                              # 버전 PR만 머지됨 (main 옮기기 실패 뒤 수동 복구)
     ],
-    ids=["first-release", "new-commits", "no-new-commits"],
+    ids=["first-release", "code-change", "manifest-and-more", "no-new-commits", "manifest-only"],
 )
-def test_given_commits_since_last_release__when_check_step_runs__then_stops_without_new_commits(
-    tmp_path, prev_tag, ahead_by, expected_exit
+def test_given_changes_since_last_release__when_check_step_runs__then_stops_without_real_changes(
+    tmp_path, prev_tag, changed_files, expected_exit
 ):
     """
-    Given: 지난 릴리스 태그와, 실행한 커밋이 그 태그보다 앞선 커밋 수
-    When:  새 커밋 확인 단계를 가짜 gh로 실행
-    Then:  새 커밋이 없을 때만 ::error::를 남기고 멈춤
+    Given: 지난 릴리스 태그와, 그 태그 이후 실행한 커밋까지 바뀐 파일 목록
+    When:  새 변경 확인 단계를 가짜 gh로 실행
+    Then:  manifest.json 말고 바뀐 파일이 없으면 ::error::를 남기고 멈춤
+           (같은 내용으로 다음 버전을 또 내지 않음)
     """
+    compare = json.dumps({"files": [{"filename": f} for f in (changed_files or [])]})
+    gh_body = (
+        # gh api ... --jq FILTER 의 FILTER를 진짜 jq로 돌려 실제 필터를 확인한다.
+        'filter=""; while [ $# -gt 0 ]; do [ "$1" = "--jq" ] && filter="$2"; shift; done\n'
+        f"printf '%s' {shlex.quote(compare)} | jq -r \"$filter\""
+    )
     result = _run_step(
         tmp_path,
-        "Stop if there are no new commits since the last release",
-        gh_body=f"echo {ahead_by or 'unexpected'}",
-        env={"PREV_TAG": prev_tag, "SHA": "a" * 40},
+        "Stop if there are no new changes since the last release",
+        gh_body=gh_body if changed_files is not None else "echo unexpected; exit 1",
+        env={"PREV_TAG": prev_tag, "SHA": "a" * 40, "MANIFEST": MANIFEST_PATH},
     )
-    assert result.returncode == expected_exit
+    assert result.returncode == expected_exit, result.stderr
     assert ("::error::" in result.stdout) == (expected_exit == 1)
+
+
+def test_given_built_manifest__when_version_commit_step_runs__then_commits_manifest_on_run_commit(tmp_path, monkeypatch):
+    """
+    Given: 버전을 올린 manifest.json, 실행한 커밋 SHA
+    When:  버전 커밋 만들기 단계를 가짜 gh로 실행
+    Then:  실행한 커밋의 트리 위에 manifest.json만 바꾼 트리를 만들고, 실행한 커밋을 부모로 한 커밋 SHA를 출력함
+    """
+    monkeypatch.chdir(tmp_path)
+    manifest_file = tmp_path / MANIFEST_PATH
+    manifest_file.parent.mkdir(parents=True)
+    manifest_file.write_text('{\n  "version": "3.0.6"\n}\n', encoding="utf-8")
+    run_sha = "a" * 40
+    gh_body = f"""
+case "$*" in
+  *"git/commits/{run_sha}"*) echo base-tree-sha ;;
+  *"-X POST"*"git/trees"*) cp "$RUNNER_TEMP/tree.json" "$RUNNER_TEMP/sent-tree.json"; echo new-tree-sha ;;
+  *"-X POST"*"git/commits"*) cp "$RUNNER_TEMP/commit.json" "$RUNNER_TEMP/sent-commit.json"; echo {"c" * 40} ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac"""
+    output = tmp_path / "out"
+    result = _run_step(
+        tmp_path,
+        "Create the version commit",
+        gh_body=gh_body,
+        env={"SHA": run_sha, "VERSION": "3.0.6", "MANIFEST": MANIFEST_PATH, "GITHUB_OUTPUT": str(output)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    tree = json.loads((tmp_path / "sent-tree.json").read_text(encoding="utf-8"))
+    assert tree == {
+        "base_tree": "base-tree-sha",
+        "tree": [{
+            "path": MANIFEST_PATH, "mode": "100644", "type": "blob",
+            "content": manifest_file.read_text(encoding="utf-8"),
+        }],
+    }
+    commit = json.loads((tmp_path / "sent-commit.json").read_text(encoding="utf-8"))
+    assert commit == {"message": "chore: 버전 3.0.6", "tree": "new-tree-sha", "parents": [run_sha]}
+    assert output.read_text(encoding="utf-8") == f"sha={'c' * 40}\n"
 
 
 @pytest.mark.parametrize(

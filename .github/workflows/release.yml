@@ -3,7 +3,7 @@ name: Release
 # 수동 실행 전용. 실행하면 manifest.json의 version을 올려 main에 커밋하고, 그 커밋으로 태그와 GitHub Release를 만든다.
 # - 새 버전: 지난 릴리스(버전이 가장 높은 릴리스)와 manifest.json 버전 중 높은 쪽에서, 고른 단위(patch·minor·major)만큼 올린다.
 #   예) 지난 릴리스 v3.0.5, manifest 3.0.5 → patch 3.0.6, minor 3.1.0, major 4.0.0. 태그는 v<새 버전>.
-# - 지난 릴리스 이후 새 커밋이 없거나 같은 태그가 이미 있으면 아무것도 바꾸지 않고 멈춘다.
+# - 지난 릴리스 이후 manifest.json 말고 바뀐 파일이 없거나 같은 태그가 이미 있으면 아무것도 바꾸지 않고 멈춘다.
 # - 버전 커밋은 실행한 커밋 위에 만들고, 릴리스(태그)를 그 커밋에 만든 뒤 마지막에 main을 빨리 감기로만 옮긴다.
 #   릴리스가 실패하면 main은 그대로라 다시 실행하면 된다. 실행 중에 main이 바뀌었으면 릴리스 전에 멈춘다.
 on:
@@ -67,7 +67,7 @@ jobs:
           export RELEASE_TAGS
           python3 .github/scripts/release_meta.py
 
-      - name: Stop if there are no new commits since the last release
+      - name: Stop if there are no new changes since the last release
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.sha }}
@@ -76,11 +76,13 @@ jobs:
           if [ -z "${PREV_TAG}" ]; then
             exit 0
           fi
-          # ahead_by: 실행한 커밋(SHA)에만 있고 지난 릴리스 태그에는 없는 커밋 수. SHA가 태그 커밋과 같거나
-          # 그 조상이면(예: 릴리스 뒤 main 옮기기만 실패한 경우) 0이라, 같은 내용으로 다음 버전을 또 내지 않는다.
-          ahead="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${SHA}" --jq '.ahead_by')"
-          if [ "${ahead}" = "0" ]; then
-            echo "::error::지난 릴리스(${PREV_TAG}) 이후 main에 새 커밋이 없습니다. 변경을 머지한 뒤 실행하세요."
+          # 지난 릴리스 태그 이후 실행한 커밋(SHA)까지 바뀐 파일 중 manifest.json이 아닌 것의 수.
+          # SHA가 태그 커밋의 조상이면(릴리스 뒤 main 옮기기만 실패한 경우) 바뀐 파일이 없고, 그 뒤 버전 PR만
+          # 머지했으면 manifest.json만 바뀐다. 둘 다 0이라 같은 내용으로 다음 버전을 또 내지 않는다.
+          changed="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${SHA}" \
+            --jq '[.files[].filename | select(. != env.MANIFEST)] | length')"
+          if [ "${changed}" = "0" ]; then
+            echo "::error::지난 릴리스(${PREV_TAG}) 이후 main에 manifest.json 말고 바뀐 파일이 없습니다. 변경을 머지한 뒤 실행하세요."
             exit 1
           fi
 
