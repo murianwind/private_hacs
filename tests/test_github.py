@@ -186,6 +186,233 @@ async def test_resolve_latest__given_only_main_releases__when_test_branch__then_
 
 
 # ══════════════════════════════════════════════════════════════════════
+# 3-1. 커밋 SHA를 대상으로 만든 릴리즈 (main 에서 도는 릴리스 워크플로가 --target <SHA>로 만듦)
+#      SHA 릴리즈는 기본 브랜치의 릴리즈로 본다. 다른 브랜치는 지금처럼 이름이 같은 릴리즈만 본다.
+# ══════════════════════════════════════════════════════════════════════
+
+RELEASE_SHA = "a" * 40
+REPO_INFO = (200, {"full_name": "Murianwind/private_hacs", "default_branch": "main"})
+
+
+def _release(tag: str, target: str) -> dict:
+    return {"tag_name": tag, "target_commitish": target,
+            "html_url": f"https://github.com/x/releases/tag/{tag}", "body": "", "name": tag}
+
+
+def _make_routed_client(routes: dict):
+    """URL 끝(쿼리 제외)이 맞는 응답을 고르는 GitHubClient. 호출한 URL은 client.calls에 쌓인다.
+
+    응답 자리에 목록을 두면 호출할 때마다 앞에서부터 하나씩 쓴다(폴링마다 다른 응답).
+    """
+    session = MagicMock()
+    calls: list[str] = []
+
+    @asynccontextmanager
+    async def _get(url, *args, **kwargs):
+        calls.append(url)
+        path = url.split("?", 1)[0]
+        found = next((resp for suffix, resp in routes.items() if path.endswith(suffix)), (404, {}))
+        status, data = found.pop(0) if isinstance(found, list) else found
+        resp = MagicMock()
+        resp.status = status
+        resp.json = AsyncMock(return_value=data)
+        yield resp
+
+    session.get = _get
+    client = GitHubClient(token="test_token", session=session)
+    client.calls = calls
+    return client
+
+
+def _repo_info_calls(client) -> int:
+    return sum(url.split("?", 1)[0].endswith("/repos/Murianwind/private_hacs") for url in client.calls)
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_newest_release_targets_sha__when_default_branch__then_returns_that_release():
+    """
+    Given: 최신 릴리즈의 target_commitish가 커밋 SHA, 그 전 릴리즈는 "main" 대상, 기본 브랜치는 main
+    When:  resolve_latest(branch="main") 호출
+    Then:  최신 SHA 릴리즈를 type="release"로 돌려줌 (예전 "main" 릴리즈로 내려가지 않음)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.6", RELEASE_SHA), _release("v3.0.4", "main")]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
+    })
+    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
+
+    assert result["type"] == "release"
+    assert result["version"] == "v3.0.6"
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_newer_sha_release__when_other_branch__then_keeps_its_own_release():
+    """
+    Given: 최신 릴리즈는 SHA 대상(기본 브랜치 main 의 릴리즈), 그 전 릴리즈는 "test" 대상
+    When:  resolve_latest(branch="test") 호출
+    Then:  main 의 SHA 릴리즈는 고르지 않고 "test" 릴리즈를 돌려줌
+           (test 가 main 에서 갈라졌거나 main 을 merge 해서 그 커밋을 품고 있어도 test 의 코드가 아님)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.6", RELEASE_SHA), _release("v3.0.0-test", "test")]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
+    })
+    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "test")
+
+    assert result["type"] == "release"
+    assert result["version"] == "v3.0.0-test"
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_only_sha_releases__when_other_branch__then_falls_through_to_tag():
+    """
+    Given: SHA 대상 릴리즈만 있음
+    When:  resolve_latest(branch="test") 호출
+    Then:  릴리즈로 고르지 않고 지금처럼 태그 단계로 넘어감
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.6", RELEASE_SHA)]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
+        "/tags": (200, [{"name": "v3.0.6"}]),
+    })
+    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "test")
+
+    assert result["type"] == "tag"
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_branch_release_first__when_called__then_does_not_look_up_default_branch():
+    """
+    Given: 최신 릴리즈의 target_commitish가 브랜치 이름 "main"
+    When:  resolve_latest(branch="main") 호출
+    Then:  저장소 정보(기본 브랜치)를 묻지 않고 바로 그 릴리즈를 돌려줌 (폴링마다 호출이 늘지 않음)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.5", "main"), _release("v3.0.4", RELEASE_SHA)]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
+    })
+    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
+
+    assert result["version"] == "v3.0.5"
+    assert _repo_info_calls(client) == 0
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_sha_releases__when_polled_twice__then_looks_up_default_branch_once():
+    """
+    Given: SHA 대상 릴리즈 여러 개
+    When:  resolve_latest 를 두 번(두 번의 폴링) 호출
+    Then:  기본 브랜치는 저장소마다 한 번만 조회함 (같은 클라이언트가 기억)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.7", "b" * 40), _release("v3.0.6", RELEASE_SHA)]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
+    })
+    for _ in range(2):
+        result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
+        assert result["version"] == "v3.0.7"
+
+    assert _repo_info_calls(client) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 429, 500, 503])
+async def test_resolve_latest__given_default_branch_lookup_fails__when_called__then_returns_none(status):
+    """
+    Given: SHA 릴리즈를 판단하려고 저장소 정보를 물었는데 일시 오류(호출 한도·서버 오류)
+    When:  resolve_latest 호출
+    Then:  예전 릴리즈나 태그로 넘어가지 않고 None (코디네이터가 이전 값을 유지해 다운그레이드가 업데이트로 보이지 않음)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.6", RELEASE_SHA), _release("v3.0.4", "main")]),
+        "/repos/Murianwind/private_hacs": (status, {}),
+        "/tags": (200, [{"name": "v3.0.4"}]),
+    })
+    assert await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main") is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_default_branch_lookup_fails_once__when_polled_again__then_retries_and_returns_release():
+    """
+    Given: 첫 폴링에서는 기본 브랜치 조회가 503, 다음 폴링에서는 200
+    When:  같은 클라이언트로 resolve_latest 를 두 번 호출
+    Then:  첫 번째는 None, 두 번째는 SHA 릴리즈 (실패는 기억하지 않고 다시 조회)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.6", RELEASE_SHA)]),
+        "/repos/Murianwind/private_hacs": [(503, {}), REPO_INFO],
+    })
+    assert await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main") is None
+    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
+
+    assert result["version"] == "v3.0.6"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500, 502, 503])
+async def test_resolve_latest__given_release_list_temporarily_fails__when_called__then_returns_none(status):
+    """
+    Given: 릴리즈 목록 조회만 일시 오류(호출 한도·서버 오류)이고 태그 조회는 성공
+    When:  resolve_latest 호출
+    Then:  태그로 넘어가지 않고 None (첫 태그가 최신 릴리즈처럼 골리지 않고 이전 값 유지)
+    """
+    client = _make_routed_client({
+        "/releases": (status, {}),
+        "/tags": (200, [{"name": "v1.0.0"}]),
+    })
+    assert await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500, 503])
+async def test_resolve_latest__given_tag_list_temporarily_fails__when_called__then_returns_none(status):
+    """
+    Given: 고를 릴리즈가 없고(빈 목록) 태그 조회가 일시 오류, 브랜치 조회는 성공
+    When:  resolve_latest 호출
+    Then:  type="branch"가 아니라 None (release 모드가 commit 모드로 바뀌어 저장되지 않게 이전 값 유지)
+    """
+    client = _make_routed_client({
+        "/releases": (200, []),
+        "/tags": (status, {}),
+        "/branches/main": (200, BRANCH_MAIN_RESP),
+    })
+    assert await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main") is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_default_branch_lookup_rejects_token__when_called__then_raises_auth_error():
+    """
+    Given: 저장소 정보 조회에서 토큰이 거부됨(401)
+    When:  resolve_latest 호출
+    Then:  다른 401과 같이 GitHubAuthError (재인증 흐름으로 이어짐)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.6", RELEASE_SHA)]),
+        "/repos/Murianwind/private_hacs": (401, {}),
+    })
+    with pytest.raises(GitHubAuthError):
+        await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_non_sha_target_of_other_branch__when_called__then_does_not_look_up_default_branch():
+    """
+    Given: target_commitish가 다른 브랜치 이름("dev")인 릴리즈만 있음
+    When:  resolve_latest(branch="main") 호출
+    Then:  브랜치 이름은 SHA가 아니므로 저장소 정보를 묻지 않고 태그 단계로 넘어감
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v2.0.0-dev", "dev")]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
+        "/tags": (200, [{"name": "v1.0.0"}]),
+    })
+    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
+
+    assert result["type"] == "tag"
+    assert _repo_info_calls(client) == 0
+
+
+# ══════════════════════════════════════════════════════════════════════
 # 4. 인증 실패 (401)
 # ══════════════════════════════════════════════════════════════════════
 

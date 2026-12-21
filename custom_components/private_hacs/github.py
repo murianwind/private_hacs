@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -31,6 +32,8 @@ from .helpers import (
 _LOGGER = logging.getLogger(__name__)
 
 _GITHUB_API = "https://api.github.com"
+# 릴리스 워크플로가 --target 에 넘기는 전체 커밋 SHA (target_commitish 가 브랜치 이름이 아닌 경우)
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 # 비정상 종료로 남은 설치 스테이징/백업 디렉터리를 정리하는 기준(초)
 _STALE_STAGING_SECONDS = 3600
@@ -57,6 +60,7 @@ class GitHubClient:
     def __init__(self, token: str | None, session: aiohttp.ClientSession) -> None:
         self._token = token
         self._session = session
+        self._default_branches: dict[str, str] = {}  # repo → 기본 브랜치 (드물게 바뀌므로 한 번만 조회)
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -325,7 +329,8 @@ class GitHubClient:
         Resolve the latest available version for the given branch.
 
         Priority:
-          1. GitHub Release targeting this branch (target_commitish == branch)
+          1. GitHub Release targeting this branch (target_commitish == branch,
+             또는 target_commitish가 커밋 SHA이고 branch 가 저장소의 기본 브랜치)
           2. Git Tag (브랜치 무관 — 태그는 저장소 전체의 버전으로 간주)
           3. Branch HEAD → type="branch"
         """
@@ -341,14 +346,14 @@ class GitHubClient:
                 if resp.status == 403:
                     _LOGGER.warning("resolve_latest %s — Rate Limit 또는 접근 거부(403).", repo)
                     return None
+                if resp.status not in (200, 404):
+                    # 호출 한도(429)·서버 오류(5xx): 태그로 넘어가면 첫 태그가 최신으로 잘못 골리므로 멈춘다
+                    _LOGGER.warning("resolve_latest %s — 릴리즈 목록 조회 실패(%s).", repo, resp.status)
+                    return None
                 if resp.status == 200:
                     releases = await resp.json()
-                    branch_releases = [
-                        r for r in releases
-                        if isinstance(r, dict) and r.get("target_commitish") == branch
-                    ]
-                    if branch_releases:
-                        data = branch_releases[0]
+                    data = await self._pick_branch_release(repo, releases, branch)
+                    if data is not None:
                         return {
                             "type": "release",
                             "version": data["tag_name"],
@@ -365,6 +370,10 @@ class GitHubClient:
                 _check_auth(resp.status)
                 if resp.status == 403:
                     _LOGGER.warning("resolve_latest(tags) %s — 접근 거부(403).", repo)
+                    return None
+                if resp.status not in (200, 404):
+                    # 일시 오류에 브랜치 HEAD 로 넘어가면 release 모드가 commit 모드로 바뀌어 저장되므로 멈춘다
+                    _LOGGER.warning("resolve_latest(tags) %s — 태그 목록 조회 실패(%s).", repo, resp.status)
                     return None
                 if resp.status == 200:
                     tags = await resp.json()
@@ -407,6 +416,43 @@ class GitHubClient:
 
         _LOGGER.warning("resolve_latest: no version info found for %s@%s", repo, branch)
         return None
+
+    async def _pick_branch_release(
+        self, repo: str, releases: list, branch: str
+    ) -> dict | None:
+        """releases(최신순) 중 branch 를 대상으로 한 첫 릴리즈를 고릅니다.
+
+        target_commitish 가 branch 이름이면 그 릴리즈입니다. 릴리스 워크플로처럼 커밋 SHA를
+        대상으로 만든 릴리즈는 GitHub 가 브랜치를 기록하지 않으므로, 워크플로가 도는 기본 브랜치의
+        릴리즈로 봅니다. 다른 브랜치는 그 커밋을 이력에 품고 있어도 고르지 않습니다(그 브랜치의 코드가 아님).
+        """
+        for release in releases:
+            if not isinstance(release, dict):
+                continue
+            target = release.get("target_commitish")
+            if target == branch:
+                return release
+            if (
+                isinstance(target, str)
+                and _FULL_SHA.fullmatch(target)
+                and await self._default_branch(repo) == branch
+            ):
+                return release
+        return None
+
+    async def _default_branch(self, repo: str) -> str:
+        """저장소의 기본 브랜치. 한 번 조회하면 이 클라이언트가 기억합니다.
+
+        조회하지 못하면(호출 한도·서버 오류) GitHubApiError 를 던집니다. resolve_latest 가 None 을
+        돌려주게 해서, 예전 릴리즈나 태그가 최신으로 잘못 골리지 않고 코디네이터가 이전 값을 유지합니다.
+        """
+        if repo not in self._default_branches:
+            info = await self.get_repo_info(repo)  # 401 은 GitHubAuthError
+            default = info.get("default_branch") if isinstance(info, dict) else None
+            if not isinstance(default, str) or not default:
+                raise GitHubApiError(f"{repo}의 기본 브랜치를 확인하지 못했습니다.")
+            self._default_branches[repo] = default
+        return self._default_branches[repo]
 
     async def _get_remote_manifest_version(
         self, repo: str, ref: str, component_id: str

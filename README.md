@@ -103,7 +103,7 @@ GitHub → Settings → Developer settings → **Personal access tokens** → **
 ## 버전 감지 우선순위
 
 ```
-GitHub Release (해당 브랜치 대상)  → target_commitish 기준 필터링
+GitHub Release (해당 브랜치 대상)  → target_commitish가 브랜치 이름인 릴리즈 (커밋 SHA 대상 릴리즈는 기본 브랜치의 릴리즈로 봄)
 Git Tag (최신)                      → tag_name을 버전으로 사용
 Branch HEAD                         → remote manifest.json 버전 비교 후 commit SHA 비교
 ```
@@ -111,6 +111,7 @@ Branch HEAD                         → remote manifest.json 버전 비교 후 c
 Release/Tag가 없는 저장소도 코드 변경(commit)이 있으면 업데이트 알림이 표시됩니다.
 
 > **브랜치 간 간섭 없음**: 각 브랜치는 해당 브랜치를 타겟으로 한 릴리즈만 감지합니다.
+> 커밋 SHA를 타겟으로 만든 릴리즈(예: 릴리스 워크플로의 `--target <SHA>`)는 GitHub가 브랜치를 기록하지 않아 기본 브랜치의 릴리즈로 봅니다. 그래서 SHA 대상 릴리즈는 기본 브랜치에서만 만들어야 하고, 다른 브랜치의 릴리즈는 `--target <브랜치 이름>`으로 만드세요.
 
 ---
 
