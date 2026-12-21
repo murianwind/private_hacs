@@ -238,6 +238,8 @@ class TestPanelRegistration:
         Then:  custom_components 전체를 여는 정적 경로는 등록하지 않고, 아이콘 뷰만 등록한다
         """
         _REGISTERED_HASS_IDS.clear()
+        # 앞 테스트의 가짜 hass와 id가 겹치면 아이콘 뷰 등록을 건너뛰므로 함께 비운다
+        _ICON_VIEW_HASS_IDS.clear()
         hass = _hass(tmp_path)
 
         with patch("custom_components.private_hacs.panel.async_ensure_frontend_assets", AsyncMock()), \
