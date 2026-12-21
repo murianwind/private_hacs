@@ -32,8 +32,7 @@ from .helpers import (
 _LOGGER = logging.getLogger(__name__)
 
 _GITHUB_API = "https://api.github.com"
-# 대상이 커밋 SHA인 릴리즈를 브랜치 이력과 비교하는 최대 횟수(폴링 한 번에 쓰는 API 호출 수를 묶어 둔다)
-_MAX_SHA_RELEASE_CHECKS = 3
+# 릴리스 워크플로가 --target 에 넘기는 전체 커밋 SHA (target_commitish 가 브랜치 이름이 아닌 경우)
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 # 비정상 종료로 남은 설치 스테이징/백업 디렉터리를 정리하는 기준(초)
@@ -61,6 +60,7 @@ class GitHubClient:
     def __init__(self, token: str | None, session: aiohttp.ClientSession) -> None:
         self._token = token
         self._session = session
+        self._default_branches: dict[str, str] = {}  # repo → 기본 브랜치 (드물게 바뀌므로 한 번만 조회)
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -330,7 +330,7 @@ class GitHubClient:
 
         Priority:
           1. GitHub Release targeting this branch (target_commitish == branch,
-             또는 target_commitish가 커밋 SHA이고 그 커밋이 이 브랜치 이력에 있음)
+             또는 target_commitish가 커밋 SHA이고 branch 가 저장소의 기본 브랜치)
           2. Git Tag (브랜치 무관 — 태그는 저장소 전체의 버전으로 간주)
           3. Branch HEAD → type="branch"
         """
@@ -415,38 +415,36 @@ class GitHubClient:
         """releases(최신순) 중 branch 를 대상으로 한 첫 릴리즈를 고릅니다.
 
         target_commitish 가 branch 이름이면 그 릴리즈입니다. 릴리스 워크플로처럼 커밋 SHA를
-        대상으로 만든 릴리즈는 그 커밋이 branch 이력에 있을 때(compare 결과 ahead·identical)
-        branch 의 릴리즈로 봅니다. SHA 비교는 _MAX_SHA_RELEASE_CHECKS 번까지만 합니다.
+        대상으로 만든 릴리즈는 GitHub 가 브랜치를 기록하지 않으므로, 워크플로가 도는 기본 브랜치의
+        릴리즈로 봅니다. 다른 브랜치는 그 커밋을 이력에 품고 있어도 고르지 않습니다(그 브랜치의 코드가 아님).
         """
-        sha_checks = 0
         for release in releases:
             if not isinstance(release, dict):
                 continue
             target = release.get("target_commitish")
             if target == branch:
                 return release
-            if not isinstance(target, str) or not _FULL_SHA.fullmatch(target):
-                continue
-            if sha_checks >= _MAX_SHA_RELEASE_CHECKS:
-                continue
-            sha_checks += 1
-            if await self._commit_in_branch(repo, target, branch):
+            if (
+                isinstance(target, str)
+                and _FULL_SHA.fullmatch(target)
+                and await self._default_branch(repo) == branch
+            ):
                 return release
         return None
 
-    async def _commit_in_branch(self, repo: str, sha: str, branch: str) -> bool:
-        """sha 커밋이 branch 이력에 있는지(branch 가 sha 와 같거나 앞서는지) 확인합니다."""
-        url = (
-            f"{_GITHUB_API}/repos/{_repo(repo)}/compare/"
-            f"{sha}...{ref_path(branch)}?per_page=1"
-        )
-        async with self._session.get(url, headers=self._headers()) as resp:
-            if resp.status == 401:
-                raise GitHubAuthError("GitHub 토큰이 유효하지 않습니다. 토큰을 재설정해주세요.")
-            if resp.status != 200:
-                return False
-            data = await resp.json()
-        return isinstance(data, dict) and data.get("status") in ("ahead", "identical")
+    async def _default_branch(self, repo: str) -> str:
+        """저장소의 기본 브랜치. 한 번 조회하면 이 클라이언트가 기억합니다.
+
+        조회하지 못하면(호출 한도·서버 오류) GitHubApiError 를 던집니다. resolve_latest 가 None 을
+        돌려주게 해서, 예전 릴리즈나 태그가 최신으로 잘못 골리지 않고 코디네이터가 이전 값을 유지합니다.
+        """
+        if repo not in self._default_branches:
+            info = await self.get_repo_info(repo)  # 401 은 GitHubAuthError
+            default = info.get("default_branch") if isinstance(info, dict) else None
+            if not isinstance(default, str) or not default:
+                raise GitHubApiError(f"{repo}의 기본 브랜치를 확인하지 못했습니다.")
+            self._default_branches[repo] = default
+        return self._default_branches[repo]
 
     async def _get_remote_manifest_version(
         self, repo: str, ref: str, component_id: str

@@ -186,11 +186,12 @@ async def test_resolve_latest__given_only_main_releases__when_test_branch__then_
 
 
 # ══════════════════════════════════════════════════════════════════════
-# 3-1. 커밋 SHA를 대상으로 만든 릴리즈 (릴리스 워크플로가 --target <SHA>로 만듦)
+# 3-1. 커밋 SHA를 대상으로 만든 릴리즈 (main 에서 도는 릴리스 워크플로가 --target <SHA>로 만듦)
+#      SHA 릴리즈는 기본 브랜치의 릴리즈로 본다. 다른 브랜치는 지금처럼 이름이 같은 릴리즈만 본다.
 # ══════════════════════════════════════════════════════════════════════
 
 RELEASE_SHA = "a" * 40
-OTHER_SHA = "b" * 40
+REPO_INFO = (200, {"full_name": "Murianwind/private_hacs", "default_branch": "main"})
 
 
 def _release(tag: str, target: str) -> dict:
@@ -199,15 +200,16 @@ def _release(tag: str, target: str) -> dict:
 
 
 def _make_routed_client(routes: dict):
-    """URL에 든 조각으로 응답을 고르는 GitHubClient. 호출한 URL은 client.calls에 쌓인다."""
+    """URL 끝(쿼리 제외)이 맞는 응답을 고르는 GitHubClient. 호출한 URL은 client.calls에 쌓인다."""
     session = MagicMock()
     calls: list[str] = []
 
     @asynccontextmanager
     async def _get(url, *args, **kwargs):
         calls.append(url)
+        path = url.split("?", 1)[0]
         status, data = next(
-            (resp for fragment, resp in routes.items() if fragment in url), (404, {})
+            (resp for suffix, resp in routes.items() if path.endswith(suffix)), (404, {})
         )
         resp = MagicMock()
         resp.status = status
@@ -220,18 +222,20 @@ def _make_routed_client(routes: dict):
     return client
 
 
+def _repo_info_calls(client) -> int:
+    return sum(url.split("?", 1)[0].endswith("/repos/Murianwind/private_hacs") for url in client.calls)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("compare_status", ["ahead", "identical"])
-async def test_resolve_latest__given_sha_release_in_branch_history__when_called__then_returns_that_release(compare_status):
+async def test_resolve_latest__given_newest_release_targets_sha__when_default_branch__then_returns_that_release():
     """
-    Given: 최신 릴리즈의 target_commitish가 커밋 SHA이고, 그 커밋이 main 이력에 있음
-           (compare SHA...main이 ahead=브랜치가 앞섬, identical=같은 커밋)
+    Given: 최신 릴리즈의 target_commitish가 커밋 SHA, 그 전 릴리즈는 "main" 대상, 기본 브랜치는 main
     When:  resolve_latest(branch="main") 호출
-    Then:  그 릴리즈를 type="release"로 돌려줌
+    Then:  최신 SHA 릴리즈를 type="release"로 돌려줌 (예전 "main" 릴리즈로 내려가지 않음)
     """
     client = _make_routed_client({
         "/releases": (200, [_release("v3.0.6", RELEASE_SHA), _release("v3.0.4", "main")]),
-        f"/compare/{RELEASE_SHA}...main": (200, {"status": compare_status}),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
     })
     result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
 
@@ -240,18 +244,16 @@ async def test_resolve_latest__given_sha_release_in_branch_history__when_called_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("compare", [(200, {"status": "diverged"}), (200, {"status": "behind"}), (404, {})],
-                         ids=["diverged", "behind", "not-found"])
-async def test_resolve_latest__given_sha_release_outside_branch__when_called__then_skips_to_next_branch_release(compare):
+async def test_resolve_latest__given_newer_sha_release__when_other_branch__then_keeps_its_own_release():
     """
-    Given: 최신 릴리즈의 대상 커밋이 test 브랜치 이력에 없음(갈라짐·브랜치가 뒤처짐·커밋 없음),
-           그다음 릴리즈는 target_commitish가 "test"
+    Given: 최신 릴리즈는 SHA 대상(기본 브랜치 main 의 릴리즈), 그 전 릴리즈는 "test" 대상
     When:  resolve_latest(branch="test") 호출
-    Then:  SHA 릴리즈는 건너뛰고 test 대상 릴리즈를 돌려줌
+    Then:  main 의 SHA 릴리즈는 고르지 않고 "test" 릴리즈를 돌려줌
+           (test 가 main 에서 갈라졌거나 main 을 merge 해서 그 커밋을 품고 있어도 test 의 코드가 아님)
     """
     client = _make_routed_client({
         "/releases": (200, [_release("v3.0.6", RELEASE_SHA), _release("v3.0.0-test", "test")]),
-        f"/compare/{RELEASE_SHA}...test": compare,
+        "/repos/Murianwind/private_hacs": REPO_INFO,
     })
     result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "test")
 
@@ -260,72 +262,104 @@ async def test_resolve_latest__given_sha_release_outside_branch__when_called__th
 
 
 @pytest.mark.asyncio
-async def test_resolve_latest__given_compare_rejects_token__when_called__then_raises_auth_error():
+async def test_resolve_latest__given_only_sha_releases__when_other_branch__then_falls_through_to_tag():
     """
-    Given: SHA 릴리즈의 커밋 비교에서 토큰이 거부됨(401)
+    Given: SHA 대상 릴리즈만 있음
+    When:  resolve_latest(branch="test") 호출
+    Then:  릴리즈로 고르지 않고 지금처럼 태그 단계로 넘어감
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.6", RELEASE_SHA)]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
+        "/tags": (200, [{"name": "v3.0.6"}]),
+    })
+    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "test")
+
+    assert result["type"] == "tag"
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_branch_release_first__when_called__then_does_not_look_up_default_branch():
+    """
+    Given: 최신 릴리즈의 target_commitish가 브랜치 이름 "main"
+    When:  resolve_latest(branch="main") 호출
+    Then:  저장소 정보(기본 브랜치)를 묻지 않고 바로 그 릴리즈를 돌려줌 (폴링마다 호출이 늘지 않음)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.5", "main"), _release("v3.0.4", RELEASE_SHA)]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
+    })
+    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
+
+    assert result["version"] == "v3.0.5"
+    assert _repo_info_calls(client) == 0
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_sha_releases__when_polled_twice__then_looks_up_default_branch_once():
+    """
+    Given: SHA 대상 릴리즈 여러 개
+    When:  resolve_latest 를 두 번(두 번의 폴링) 호출
+    Then:  기본 브랜치는 저장소마다 한 번만 조회함 (같은 클라이언트가 기억)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.7", "b" * 40), _release("v3.0.6", RELEASE_SHA)]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
+    })
+    for _ in range(2):
+        result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
+        assert result["version"] == "v3.0.7"
+
+    assert _repo_info_calls(client) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 429, 500, 503])
+async def test_resolve_latest__given_default_branch_lookup_fails__when_called__then_returns_none(status):
+    """
+    Given: SHA 릴리즈를 판단하려고 저장소 정보를 물었는데 일시 오류(호출 한도·서버 오류)
+    When:  resolve_latest 호출
+    Then:  예전 릴리즈나 태그로 넘어가지 않고 None (코디네이터가 이전 값을 유지해 다운그레이드가 업데이트로 보이지 않음)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.6", RELEASE_SHA), _release("v3.0.4", "main")]),
+        "/repos/Murianwind/private_hacs": (status, {}),
+        "/tags": (200, [{"name": "v3.0.4"}]),
+    })
+    assert await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main") is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_default_branch_lookup_rejects_token__when_called__then_raises_auth_error():
+    """
+    Given: 저장소 정보 조회에서 토큰이 거부됨(401)
     When:  resolve_latest 호출
     Then:  다른 401과 같이 GitHubAuthError (재인증 흐름으로 이어짐)
     """
     client = _make_routed_client({
         "/releases": (200, [_release("v3.0.6", RELEASE_SHA)]),
-        "/compare/": (401, {}),
+        "/repos/Murianwind/private_hacs": (401, {}),
     })
     with pytest.raises(GitHubAuthError):
         await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
 
 
 @pytest.mark.asyncio
-async def test_resolve_latest__given_branch_release_first__when_called__then_does_not_compare_commits():
-    """
-    Given: 최신 릴리즈의 target_commitish가 브랜치 이름 "main"
-    When:  resolve_latest(branch="main") 호출
-    Then:  커밋 비교 API를 부르지 않고 바로 그 릴리즈를 돌려줌 (폴링마다 호출이 늘지 않음)
-    """
-    client = _make_routed_client({
-        "/releases": (200, [_release("v3.0.5", "main"), _release("v3.0.4", RELEASE_SHA)]),
-    })
-    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
-
-    assert result["version"] == "v3.0.5"
-    assert not any("/compare/" in url for url in client.calls)
-
-
-@pytest.mark.asyncio
-async def test_resolve_latest__given_many_sha_releases_outside_branch__when_called__then_compares_at_most_limit():
-    """
-    Given: 대상 커밋이 test 이력에 없는 SHA 릴리즈가 비교 한도보다 많음
-    When:  resolve_latest(branch="test") 호출
-    Then:  커밋 비교는 한도(_MAX_SHA_RELEASE_CHECKS)까지만 하고, 태그 단계로 넘어감
-    """
-    from custom_components.private_hacs.github import _MAX_SHA_RELEASE_CHECKS
-
-    shas = [f"{i:040x}" for i in range(_MAX_SHA_RELEASE_CHECKS + 2)]
-    client = _make_routed_client({
-        "/releases": (200, [_release(f"v1.0.{i}", sha) for i, sha in enumerate(shas)]),
-        "/compare/": (200, {"status": "diverged"}),
-        "/tags": (200, [{"name": "v1.0.0"}]),
-    })
-    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "test")
-
-    assert sum("/compare/" in url for url in client.calls) == _MAX_SHA_RELEASE_CHECKS
-    assert result["type"] == "tag"
-
-
-@pytest.mark.asyncio
-async def test_resolve_latest__given_non_sha_target_of_other_branch__when_called__then_does_not_compare():
+async def test_resolve_latest__given_non_sha_target_of_other_branch__when_called__then_does_not_look_up_default_branch():
     """
     Given: target_commitish가 다른 브랜치 이름("dev")인 릴리즈만 있음
     When:  resolve_latest(branch="main") 호출
-    Then:  브랜치 이름은 커밋 비교 대상이 아님 → 비교 없이 태그 단계로 넘어감
+    Then:  브랜치 이름은 SHA가 아니므로 저장소 정보를 묻지 않고 태그 단계로 넘어감
     """
     client = _make_routed_client({
         "/releases": (200, [_release("v2.0.0-dev", "dev")]),
+        "/repos/Murianwind/private_hacs": REPO_INFO,
         "/tags": (200, [{"name": "v1.0.0"}]),
     })
     result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
 
     assert result["type"] == "tag"
-    assert not any("/compare/" in url for url in client.calls)
+    assert _repo_info_calls(client) == 0
 
 
 # ══════════════════════════════════════════════════════════════════════
