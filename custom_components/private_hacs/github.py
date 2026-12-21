@@ -346,6 +346,10 @@ class GitHubClient:
                 if resp.status == 403:
                     _LOGGER.warning("resolve_latest %s — Rate Limit 또는 접근 거부(403).", repo)
                     return None
+                if resp.status not in (200, 404):
+                    # 호출 한도(429)·서버 오류(5xx): 태그로 넘어가면 첫 태그가 최신으로 잘못 골리므로 멈춘다
+                    _LOGGER.warning("resolve_latest %s — 릴리즈 목록 조회 실패(%s).", repo, resp.status)
+                    return None
                 if resp.status == 200:
                     releases = await resp.json()
                     data = await self._pick_branch_release(repo, releases, branch)

@@ -200,7 +200,10 @@ def _release(tag: str, target: str) -> dict:
 
 
 def _make_routed_client(routes: dict):
-    """URL 끝(쿼리 제외)이 맞는 응답을 고르는 GitHubClient. 호출한 URL은 client.calls에 쌓인다."""
+    """URL 끝(쿼리 제외)이 맞는 응답을 고르는 GitHubClient. 호출한 URL은 client.calls에 쌓인다.
+
+    응답 자리에 목록을 두면 호출할 때마다 앞에서부터 하나씩 쓴다(폴링마다 다른 응답).
+    """
     session = MagicMock()
     calls: list[str] = []
 
@@ -208,9 +211,8 @@ def _make_routed_client(routes: dict):
     async def _get(url, *args, **kwargs):
         calls.append(url)
         path = url.split("?", 1)[0]
-        status, data = next(
-            (resp for suffix, resp in routes.items() if path.endswith(suffix)), (404, {})
-        )
+        found = next((resp for suffix, resp in routes.items() if path.endswith(suffix)), (404, {}))
+        status, data = found.pop(0) if isinstance(found, list) else found
         resp = MagicMock()
         resp.status = status
         resp.json = AsyncMock(return_value=data)
@@ -325,6 +327,38 @@ async def test_resolve_latest__given_default_branch_lookup_fails__when_called__t
         "/releases": (200, [_release("v3.0.6", RELEASE_SHA), _release("v3.0.4", "main")]),
         "/repos/Murianwind/private_hacs": (status, {}),
         "/tags": (200, [{"name": "v3.0.4"}]),
+    })
+    assert await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main") is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_latest__given_default_branch_lookup_fails_once__when_polled_again__then_retries_and_returns_release():
+    """
+    Given: 첫 폴링에서는 기본 브랜치 조회가 503, 다음 폴링에서는 200
+    When:  같은 클라이언트로 resolve_latest 를 두 번 호출
+    Then:  첫 번째는 None, 두 번째는 SHA 릴리즈 (실패는 기억하지 않고 다시 조회)
+    """
+    client = _make_routed_client({
+        "/releases": (200, [_release("v3.0.6", RELEASE_SHA)]),
+        "/repos/Murianwind/private_hacs": [(503, {}), REPO_INFO],
+    })
+    assert await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main") is None
+    result = await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main")
+
+    assert result["version"] == "v3.0.6"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500, 502, 503])
+async def test_resolve_latest__given_release_list_temporarily_fails__when_called__then_returns_none(status):
+    """
+    Given: 릴리즈 목록 조회만 일시 오류(호출 한도·서버 오류)이고 태그 조회는 성공
+    When:  resolve_latest 호출
+    Then:  태그로 넘어가지 않고 None (첫 태그가 최신 릴리즈처럼 골리지 않고 이전 값 유지)
+    """
+    client = _make_routed_client({
+        "/releases": (status, {}),
+        "/tags": (200, [{"name": "v1.0.0"}]),
     })
     assert await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main") is None
 
