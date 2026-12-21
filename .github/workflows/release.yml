@@ -1,14 +1,23 @@
 name: Release
 
-# main의 현재 커밋으로 태그와 GitHub Release를 만든다. 수동 실행 전용이다.
-# manifest.json의 version을 먼저 올려 main에 머지한 뒤, 같은 버전으로 실행한다.
+# 수동 실행 전용. 실행하면 manifest.json의 version을 올려 main에 커밋하고, 그 커밋으로 태그와 GitHub Release를 만든다.
+# - 새 버전: 지난 릴리스(버전이 가장 높은 릴리스)와 manifest.json 버전 중 높은 쪽에서, 고른 단위(patch·minor·major)만큼 올린다.
+#   예) 지난 릴리스 v3.0.5, manifest 3.0.5 → patch 3.0.6, minor 3.1.0, major 4.0.0. 태그는 v<새 버전>.
+# - 지난 릴리스 이후 바뀐 내용(manifest.json의 version 제외)이 없거나 같은 태그가 이미 있으면 아무것도 바꾸지 않고 멈춘다.
+# - 버전 커밋은 실행한 커밋 위에 만들고, 릴리스(태그)를 그 커밋에 만든 뒤 마지막에 main을 빨리 감기로만 옮긴다.
+#   릴리스가 실패하면 main은 그대로라 다시 실행하면 된다. 실행 중에 main이 바뀌었으면 릴리스 전에 멈춘다.
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "릴리스 버전 (manifest.json의 version과 같아야 함, 예: 3.0.5)"
+      bump:
+        description: "버전을 올릴 단위 (patch: 3.0.5 → 3.0.6, minor: 3.1.0, major: 4.0.0)"
         required: true
-        type: string
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
       summary:
         description: "제목에 붙일 한 줄 요약 (비우면 제목은 v버전만)"
         required: false
@@ -24,12 +33,19 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  MANIFEST: custom_components/private_hacs/manifest.json
+
+defaults:
+  run:
+    shell: bash   # bash -eo pipefail: 파이프 앞쪽 명령이 실패해도 단계가 실패한다
+
 jobs:
   release:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
     permissions:
-      contents: write
+      contents: write   # 버전 커밋, 태그와 릴리스 만들기, main 옮기기
 
     steps:
       - name: Checkout repository
@@ -37,12 +53,45 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check version and build title
+      # 게시된 릴리스(초안·시험판 제외)의 태그를 모아 스크립트에 넘긴다. 지난 릴리스 고르기와
+      # 새 버전 계산, manifest.json 수정은 스크립트가 한다(tests/test_release_meta.py가 확인).
+      - name: Decide the new version and update manifest.json
         id: meta
         env:
-          RELEASE_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BUMP: ${{ inputs.bump }}
           RELEASE_SUMMARY: ${{ inputs.summary }}
-        run: python3 .github/scripts/release_meta.py
+        run: |
+          RELEASE_TAGS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name')"
+          export RELEASE_TAGS
+          python3 .github/scripts/release_meta.py
+
+      - name: Stop if there are no new changes since the last release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          PREV_TAG: ${{ steps.meta.outputs.previous_tag }}
+        run: |
+          if [ -z "${PREV_TAG}" ]; then
+            exit 0
+          fi
+          # 지난 릴리스 태그 이후 실행한 커밋(SHA)까지 바뀐 파일 중 manifest.json이 아닌 것의 수.
+          changed="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${SHA}" \
+            --jq '[.files[].filename | select(. != env.MANIFEST)] | length')"
+          if [ "${changed}" != "0" ]; then
+            exit 0
+          fi
+          # 다른 파일이 그대로면 manifest.json을 version 말고 비교한다(지금 파일은 앞 단계에서 version만 바뀌었다).
+          # SHA가 태그 커밋의 조상이거나(릴리스 뒤 main 옮기기만 실패한 경우) 그 뒤 버전 PR만 머지했으면 같아서,
+          # 같은 내용으로 다음 버전을 또 내지 않는다. requirements 같은 값을 고쳤으면 다르므로 릴리스한다.
+          previous="$(gh api -H "Accept: application/vnd.github.raw" \
+            "repos/${GITHUB_REPOSITORY}/contents/${MANIFEST}?ref=${PREV_TAG}" | jq -S 'del(.version)')"
+          current="$(jq -S 'del(.version)' "${MANIFEST}")"
+          if [ "${previous}" = "${current}" ]; then
+            echo "::error::지난 릴리스(${PREV_TAG}) 이후 main에 바뀐 내용이 없습니다(manifest.json의 version 말고). 변경을 머지한 뒤 실행하세요."
+            exit 1
+          fi
 
       # gh release create는 같은 이름의 태그가 있으면 그 태그를 그대로 쓰므로
       # 여기서 막는다. 404일 때만 "태그 없음"으로 보고, 그 밖의 실패는 멈춘다.
@@ -52,11 +101,41 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
           if result=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1); then
-            echo "::error::태그 ${TAG}가 이미 있습니다. manifest.json의 버전을 올린 뒤 다시 실행하세요."
+            echo "::error::태그 ${TAG}가 이미 있습니다. 올릴 단위를 바꾸거나 릴리스 목록을 확인하세요."
             exit 1
           fi
           if ! grep -q "HTTP 404" <<< "${result}"; then
             echo "::error::태그 ${TAG}를 확인하지 못했습니다: ${result}"
+            exit 1
+          fi
+
+      - name: Create the version commit
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          # 실행한 커밋(SHA)의 트리에서 manifest.json만 바꾼 커밋을 API로 만든다(checkout에 자격 증명을 남기지 않기 위해).
+          # 아직 어느 브랜치에도 올리지 않는다. main은 릴리스를 만든 뒤 마지막 단계에서 옮긴다.
+          base_tree="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${SHA}" --jq '.tree.sha')"
+          jq -n --arg base "${base_tree}" --arg path "${MANIFEST}" --rawfile content "${MANIFEST}" \
+            '{base_tree: $base, tree: [{path: $path, mode: "100644", type: "blob", content: $content}]}' > "${RUNNER_TEMP}/tree.json"
+          tree="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/trees" --input "${RUNNER_TEMP}/tree.json" --jq '.sha')"
+          jq -n --arg tree "${tree}" --arg parent "${SHA}" --arg message "chore: 버전 ${VERSION}" \
+            '{message: $message, tree: $tree, parents: [$parent]}' > "${RUNNER_TEMP}/commit.json"
+          commit="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/commits" --input "${RUNNER_TEMP}/commit.json" --jq '.sha')"
+          echo "sha=${commit}" >> "${GITHUB_OUTPUT}"
+
+      - name: Stop if main moved during the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          # 실행 중에 main이 바뀌었거나(이미 끝난 실행을 Re-run 한 경우 포함) 하면, 릴리스를 만들기 전에 멈춘다.
+          main_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          if [ "${main_sha}" != "${SHA}" ]; then
+            echo "::error::실행한 뒤 main이 바뀌었습니다(${SHA} → ${main_sha}). 아무것도 바꾸지 않았으니 새로 실행하세요."
             exit 1
           fi
 
@@ -65,6 +144,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           TITLE: ${{ steps.meta.outputs.title }}
+          TARGET: ${{ steps.commit.outputs.sha }}
           NOTES: ${{ inputs.notes }}
         run: |
           if [ -n "${NOTES//[[:space:]]/}" ]; then
@@ -75,8 +155,21 @@ jobs:
           fi
           gh release create "${TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" \
+            --target "${TARGET}" \
             --title "${TITLE}" \
             "${notes_args[@]}"
           echo "### 릴리스 ${TAG} 생성" >> "${GITHUB_STEP_SUMMARY}"
           echo "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Move main to the version commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.commit.outputs.sha }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          # force=false: 그 사이 main이 바뀌었으면 빨리 감기가 안 되어 실패하고, 덮어쓰지 않는다.
+          if ! gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/heads/main" -f sha="${TARGET}" -F force=false > /dev/null; then
+            echo "릴리스 ${TAG}는 만들어졌지만 manifest.json 버전 커밋을 main에 올리지 못했습니다(main 변경, 브랜치 보호, API 오류 등). 위 로그를 확인하세요."
+            echo "::error::manifest.json 버전을 ${TAG#v}(으)로 올리는 PR을 머지하세요."
+            exit 1
+          fi
