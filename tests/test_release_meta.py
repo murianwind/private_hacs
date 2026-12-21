@@ -440,36 +440,56 @@ def test_given_gh_result__when_tag_check_step_runs__then_continues_only_on_404(
         assert "::error::" not in result.stdout
 
 
+_PREV_MANIFEST = {"domain": "private_hacs", "version": "3.0.5", "requirements": []}
+
+
 @pytest.mark.parametrize(
-    "prev_tag, changed_files, expected_exit",
+    "prev_tag, changed_files, current_manifest, expected_exit",
     [
-        ("", None, 0),                                               # 첫 릴리스: 비교하지 않음
-        ("v3.0.5", ["custom_components/private_hacs/github.py"], 0),  # 코드 변경 있음
-        ("v3.0.5", [MANIFEST_PATH, "README.md"], 0),                 # manifest 말고도 바뀐 파일 있음
-        ("v3.0.5", [], 1),                                           # 새 커밋 없음
-        ("v3.0.5", [MANIFEST_PATH], 1),                              # 버전 PR만 머지됨 (main 옮기기 실패 뒤 수동 복구)
+        # 첫 릴리스: 비교하지 않음
+        ("", None, None, 0),
+        # 코드 변경 있음
+        ("v3.0.5", ["custom_components/private_hacs/github.py"], None, 0),
+        # manifest 말고도 바뀐 파일 있음
+        ("v3.0.5", [MANIFEST_PATH, "README.md"], None, 0),
+        # 새 커밋 없음 (실행한 커밋이 지난 태그의 조상: main 옮기기만 실패한 경우)
+        ("v3.0.5", [], {**_PREV_MANIFEST, "version": "3.0.6"}, 1),
+        # 버전 PR만 머지됨 (main 옮기기 실패 뒤 수동 복구): version 말고 같음
+        ("v3.0.5", [MANIFEST_PATH], {**_PREV_MANIFEST, "version": "3.0.7"}, 1),
+        # manifest.json의 requirements만 바뀜: 설치 동작이 달라지므로 릴리스
+        ("v3.0.5", [MANIFEST_PATH], {**_PREV_MANIFEST, "version": "3.0.6", "requirements": ["x==1"]}, 0),
     ],
-    ids=["first-release", "code-change", "manifest-and-more", "no-new-commits", "manifest-only"],
+    ids=["first-release", "code-change", "manifest-and-more", "no-new-commits", "manifest-version-only", "manifest-requirements"],
 )
 def test_given_changes_since_last_release__when_check_step_runs__then_stops_without_real_changes(
-    tmp_path, prev_tag, changed_files, expected_exit
+    tmp_path, monkeypatch, prev_tag, changed_files, current_manifest, expected_exit
 ):
     """
-    Given: 지난 릴리스 태그와, 그 태그 이후 실행한 커밋까지 바뀐 파일 목록
+    Given: 지난 릴리스 태그, 그 태그 이후 바뀐 파일 목록, (버전을 올린 뒤의) 지금 manifest.json
     When:  새 변경 확인 단계를 가짜 gh로 실행
-    Then:  manifest.json 말고 바뀐 파일이 없으면 ::error::를 남기고 멈춤
-           (같은 내용으로 다음 버전을 또 내지 않음)
+    Then:  manifest.json 말고 바뀐 파일이 없고 manifest.json도 version 말고 같으면 ::error::를 남기고 멈춤
+           (같은 내용으로 다음 버전을 또 내지 않되, manifest.json만 고친 실제 변경은 릴리스함)
     """
+    monkeypatch.chdir(tmp_path)
+    if current_manifest is not None:
+        manifest_file = tmp_path / MANIFEST_PATH
+        manifest_file.parent.mkdir(parents=True)
+        manifest_file.write_text(json.dumps(current_manifest, indent=2), encoding="utf-8")
     compare = json.dumps({"files": [{"filename": f} for f in (changed_files or [])]})
-    gh_body = (
-        # gh api ... --jq FILTER 의 FILTER를 진짜 jq로 돌려 실제 필터를 확인한다.
-        'filter=""; while [ $# -gt 0 ]; do [ "$1" = "--jq" ] && filter="$2"; shift; done\n'
-        f"printf '%s' {shlex.quote(compare)} | jq -r \"$filter\""
-    )
+    prev_manifest = json.dumps(_PREV_MANIFEST)
+    # gh api ... --jq FILTER 의 FILTER는 진짜 jq로 돌려 실제 필터를 확인한다.
+    gh_body = f"""
+args="$*"
+filter=""; while [ $# -gt 0 ]; do [ "$1" = "--jq" ] && filter="$2"; shift; done
+case "$args" in
+  *"/compare/{prev_tag}...{'a' * 40}"*) printf '%s' {shlex.quote(compare)} | jq -r "$filter" ;;
+  *"/contents/{MANIFEST_PATH}?ref={prev_tag}"*) printf '%s' {shlex.quote(prev_manifest)} ;;
+  *) echo "unexpected: $args" >&2; exit 1 ;;
+esac"""
     result = _run_step(
         tmp_path,
         "Stop if there are no new changes since the last release",
-        gh_body=gh_body if changed_files is not None else "echo unexpected; exit 1",
+        gh_body=gh_body,
         env={"PREV_TAG": prev_tag, "SHA": "a" * 40, "MANIFEST": MANIFEST_PATH},
     )
     assert result.returncode == expected_exit, result.stderr
