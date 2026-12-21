@@ -13,18 +13,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.private_hacs.const import CONF_GITHUB_TOKEN, CONF_REPOS, DOMAIN
 from custom_components.private_hacs.github import GitHubApiError, GitHubClient
 
 FLOW_MODULE = "custom_components.private_hacs.config_flow"
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """custom_components/private_hacs를 HA가 찾을 수 있게 한다."""
-    yield
 
 
 @pytest.fixture

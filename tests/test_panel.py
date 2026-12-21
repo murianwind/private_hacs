@@ -26,6 +26,9 @@ def _make_hass_with_tmp_dir(tmp_path):
     """panel.py의 os.path.dirname(__file__) 위치를 우회하기 위해
     hass.async_add_executor_job만 실제 실행하고 나머지는 mock 처리."""
     hass = MagicMock()
+    # 실제 dict: HA의 패널 등록이 hass.data의 기존 패널을 조회한다
+    # (MagicMock이면 이미 등록된 패널이 있는 것으로 읽혀 ValueError가 난다)
+    hass.data = {}
     hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *a: fn(*a))
     hass.http.async_register_static_paths = AsyncMock()
     hass.config.path = MagicMock(return_value=str(tmp_path / "custom_components"))

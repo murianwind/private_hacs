@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.core import valid_entity_id
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockEntityPlatform
+from pytest_homeassistant.common import MockEntityPlatform
 
 import custom_components.private_hacs as integration
 from custom_components.private_hacs.const import DOMAIN
