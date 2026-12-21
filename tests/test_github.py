@@ -364,6 +364,22 @@ async def test_resolve_latest__given_release_list_temporarily_fails__when_called
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500, 503])
+async def test_resolve_latest__given_tag_list_temporarily_fails__when_called__then_returns_none(status):
+    """
+    Given: 고를 릴리즈가 없고(빈 목록) 태그 조회가 일시 오류, 브랜치 조회는 성공
+    When:  resolve_latest 호출
+    Then:  type="branch"가 아니라 None (release 모드가 commit 모드로 바뀌어 저장되지 않게 이전 값 유지)
+    """
+    client = _make_routed_client({
+        "/releases": (200, []),
+        "/tags": (status, {}),
+        "/branches/main": (200, BRANCH_MAIN_RESP),
+    })
+    assert await client.resolve_latest("Murianwind/private_hacs", "private_hacs", "main") is None
+
+
+@pytest.mark.asyncio
 async def test_resolve_latest__given_default_branch_lookup_rejects_token__when_called__then_raises_auth_error():
     """
     Given: 저장소 정보 조회에서 토큰이 거부됨(401)

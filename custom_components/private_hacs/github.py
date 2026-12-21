@@ -371,6 +371,10 @@ class GitHubClient:
                 if resp.status == 403:
                     _LOGGER.warning("resolve_latest(tags) %s — 접근 거부(403).", repo)
                     return None
+                if resp.status not in (200, 404):
+                    # 일시 오류에 브랜치 HEAD 로 넘어가면 release 모드가 commit 모드로 바뀌어 저장되므로 멈춘다
+                    _LOGGER.warning("resolve_latest(tags) %s — 태그 목록 조회 실패(%s).", repo, resp.status)
+                    return None
                 if resp.status == 200:
                     tags = await resp.json()
                     if tags:
