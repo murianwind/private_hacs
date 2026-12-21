@@ -5,7 +5,7 @@ coordinator 핵심 로직 단위 테스트 — Given/When/Then(BDD) 형식
 DataUpdateCoordinator는 HA 이벤트 루프가 필요하므로
 순수 로직 메서드(_compute_has_update, _resolve_installed_version 등)는
 인스턴스 없이 직접 테스트한다.
-_async_update_data는 pytest-homeassistant-custom-component의 hass 픽스처를 사용한다.
+_async_update_data는 pytest-homeassistant의 hass 픽스처를 사용한다.
 """
 from __future__ import annotations
 
