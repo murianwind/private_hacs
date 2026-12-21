@@ -103,7 +103,7 @@ GitHub → Settings → Developer settings → **Personal access tokens** → **
 ## 버전 감지 우선순위
 
 ```
-GitHub Release (해당 브랜치 대상)  → target_commitish 기준 필터링
+GitHub Release (해당 브랜치 대상)  → target_commitish가 브랜치 이름이거나, 커밋 SHA이면 그 커밋이 브랜치 이력에 있는 릴리즈
 Git Tag (최신)                      → tag_name을 버전으로 사용
 Branch HEAD                         → remote manifest.json 버전 비교 후 commit SHA 비교
 ```

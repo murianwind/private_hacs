@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -31,6 +32,9 @@ from .helpers import (
 _LOGGER = logging.getLogger(__name__)
 
 _GITHUB_API = "https://api.github.com"
+# 대상이 커밋 SHA인 릴리즈를 브랜치 이력과 비교하는 최대 횟수(폴링 한 번에 쓰는 API 호출 수를 묶어 둔다)
+_MAX_SHA_RELEASE_CHECKS = 3
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 # 비정상 종료로 남은 설치 스테이징/백업 디렉터리를 정리하는 기준(초)
 _STALE_STAGING_SECONDS = 3600
@@ -325,7 +329,8 @@ class GitHubClient:
         Resolve the latest available version for the given branch.
 
         Priority:
-          1. GitHub Release targeting this branch (target_commitish == branch)
+          1. GitHub Release targeting this branch (target_commitish == branch,
+             또는 target_commitish가 커밋 SHA이고 그 커밋이 이 브랜치 이력에 있음)
           2. Git Tag (브랜치 무관 — 태그는 저장소 전체의 버전으로 간주)
           3. Branch HEAD → type="branch"
         """
@@ -343,12 +348,8 @@ class GitHubClient:
                     return None
                 if resp.status == 200:
                     releases = await resp.json()
-                    branch_releases = [
-                        r for r in releases
-                        if isinstance(r, dict) and r.get("target_commitish") == branch
-                    ]
-                    if branch_releases:
-                        data = branch_releases[0]
+                    data = await self._pick_branch_release(repo, releases, branch)
+                    if data is not None:
                         return {
                             "type": "release",
                             "version": data["tag_name"],
@@ -407,6 +408,45 @@ class GitHubClient:
 
         _LOGGER.warning("resolve_latest: no version info found for %s@%s", repo, branch)
         return None
+
+    async def _pick_branch_release(
+        self, repo: str, releases: list, branch: str
+    ) -> dict | None:
+        """releases(최신순) 중 branch 를 대상으로 한 첫 릴리즈를 고릅니다.
+
+        target_commitish 가 branch 이름이면 그 릴리즈입니다. 릴리스 워크플로처럼 커밋 SHA를
+        대상으로 만든 릴리즈는 그 커밋이 branch 이력에 있을 때(compare 결과 ahead·identical)
+        branch 의 릴리즈로 봅니다. SHA 비교는 _MAX_SHA_RELEASE_CHECKS 번까지만 합니다.
+        """
+        sha_checks = 0
+        for release in releases:
+            if not isinstance(release, dict):
+                continue
+            target = release.get("target_commitish")
+            if target == branch:
+                return release
+            if not isinstance(target, str) or not _FULL_SHA.fullmatch(target):
+                continue
+            if sha_checks >= _MAX_SHA_RELEASE_CHECKS:
+                continue
+            sha_checks += 1
+            if await self._commit_in_branch(repo, target, branch):
+                return release
+        return None
+
+    async def _commit_in_branch(self, repo: str, sha: str, branch: str) -> bool:
+        """sha 커밋이 branch 이력에 있는지(branch 가 sha 와 같거나 앞서는지) 확인합니다."""
+        url = (
+            f"{_GITHUB_API}/repos/{_repo(repo)}/compare/"
+            f"{sha}...{ref_path(branch)}?per_page=1"
+        )
+        async with self._session.get(url, headers=self._headers()) as resp:
+            if resp.status == 401:
+                raise GitHubAuthError("GitHub 토큰이 유효하지 않습니다. 토큰을 재설정해주세요.")
+            if resp.status != 200:
+                return False
+            data = await resp.json()
+        return isinstance(data, dict) and data.get("status") in ("ahead", "identical")
 
     async def _get_remote_manifest_version(
         self, repo: str, ref: str, component_id: str
