@@ -80,7 +80,7 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
 
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
-            name="Private HACS",
+            name="Private Marketplace",
             manufacturer="private-hacs",
             model="Private Repository Manager",
             entry_type=DeviceEntryType.SERVICE,

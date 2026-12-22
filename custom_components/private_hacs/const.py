@@ -31,5 +31,5 @@ DEFAULT_SCAN_INTERVAL_HOURS = 6
 
 # Panel
 PANEL_URL = "private-hacs"
-PANEL_TITLE = "Private HACS"
+PANEL_TITLE = "Private Marketplace"
 PANEL_ICON = "mdi:shield-lock"

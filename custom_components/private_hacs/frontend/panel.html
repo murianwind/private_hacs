@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Private HACS</title>
+<title>Private Marketplace</title>
 <script src="/private_hacs_panel/js/marked.umd.js"></script>
 <script src="/private_hacs_panel/js/purify.min.js"></script>
 <style>
@@ -484,7 +484,7 @@
 <div class="header">
   <div class="header-left">
     <div class="header-icon">🔒</div>
-    <h1>Private HACS</h1>
+    <h1>Private Marketplace</h1>
   </div>
   <div class="header-actions">
     <button class="btn btn-sm" onclick="refreshAll()" id="refreshBtn">🔄 새로고침</button>
@@ -1213,7 +1213,7 @@ async function uninstall(componentId, branch, name) {
 // 등록 해제 확인창 문구. 서버(_do_remove_repo)는 활성 브랜치를 해제할 때 남는 브랜치가
 // 정확히 하나면 그 브랜치를 자동으로 활성화하므로, 남는 브랜치 수에 맞게 안내한다.
 function removeRepoConfirmMessage(name, branch, isActive, siblings) {
-  let msg = name + ' (' + branch + ') 브랜치를 Private HACS에서 제거하시겠습니까?\n\n설치된 파일은 자동으로 삭제되지 않습니다.';
+  let msg = name + ' (' + branch + ') 브랜치를 Private Marketplace에서 제거하시겠습니까?\n\n설치된 파일은 자동으로 삭제되지 않습니다.';
   if (!isActive) return msg;
   if (siblings.length === 1) {
     msg += '\n\n⚠️ 현재 활성화된 브랜치입니다.\n등록 해제 후 남은 ' + siblings[0] + ' 브랜치가 자동으로 활성화됩니다.';

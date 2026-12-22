@@ -39,7 +39,7 @@ refresh:
 
 add_repo:
   name: "저장소 추가"
-  description: "새 저장소를 Private HACS에 등록합니다."
+  description: "새 저장소를 Private Marketplace에 등록합니다."
   fields:
     repo:
       name: "저장소"

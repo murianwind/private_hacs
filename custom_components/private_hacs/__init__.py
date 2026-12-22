@@ -45,9 +45,9 @@ def _cleanup_invalid_branches(hass: HomeAssistant, repos: list[dict]) -> list[di
         )
     persistent_notification.async_create(
         hass,
-        "저장된 branch 값이 올바르지 않은 항목을 Private HACS 설정에서 제거했습니다. "
+        "저장된 branch 값이 올바르지 않은 항목을 Private Marketplace 설정에서 제거했습니다. "
         "필요하면 올바른 branch로 다시 등록해 주세요.\n" + "\n".join(lines),
-        title="Private HACS",
+        title="Private Marketplace",
         notification_id=f"{DOMAIN}_removed_invalid_branches",
     )
     return kept

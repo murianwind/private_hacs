@@ -89,7 +89,7 @@ class TestRequireEntry:
         """
         hass = make_hass()
 
-        with pytest.raises(HomeAssistantError, match="config entry"):
+        with pytest.raises(HomeAssistantError, match="설정을 찾을 수 없습니다"):
             services._require_entry(hass)
 
 
