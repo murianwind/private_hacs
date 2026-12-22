@@ -690,8 +690,14 @@ function parseEntityIdentity(attrs, uid) {
 }
 // END parseEntityIdentity
 
+// HA는 실패한 서비스 호출에도 result 메시지(success:false, error)로 답한다.
+// 그대로 돌려주면 호출한 쪽의 catch가 실행되지 않아 실패가 성공으로 안내되므로 오류로 바꾼다.
 async function callService(domain, service, data) {
-  return wsSend({ type: 'call_service', domain, service, service_data: data });
+  const res = await wsSend({ type: 'call_service', domain, service, service_data: data });
+  if (!res || res.success === false || res.error) {
+    throw new Error((res && res.error && res.error.message) || '서비스 호출에 실패했습니다.');
+  }
+  return res;
 }
 
 // ── 데이터 패치 ──
@@ -816,23 +822,21 @@ function groupHTML(componentId, branches) {
   const first = branches[0];
   const hasAnyUpdate = branches.some(b => b.active && b.has_update);
   const iconContent = first.has_icon
-    ? '<img src="/private_hacs_icons/' + componentId + '/brand/icon.png" onerror="this.outerHTML=\'🧩\'">'
+    ? '<img src="/private_hacs_icons/' + esc(componentId) + '/brand/icon.png" onerror="this.outerHTML=\'🧩\'">'
     : '🧩';
-  const repoHref = first.repo_url ? 'https://github.com/' + first.repo_url : null;
-  const iconClick = repoHref ? 'onclick="window.open(\'' + esc(repoHref) + '\',\'_blank\')" style="cursor:pointer"' : '';
-  const titleClick = repoHref ? 'onclick="window.open(\'' + esc(repoHref) + '\',\'_blank\')" style="cursor:pointer"' : '';
+  const repoClick = first.repo_url ? actAttrs('openRepoPage', first.repo_url) + ' style="cursor:pointer"' : '';
   const readmeLink = first.repo_url
-    ? '<a href="javascript:void(0)" onclick="openReadmeModal(\'' + esc(first.repo_url) + '\',\'' + esc(first.name) + '\')" class="readme-link" title="README 보기">README</a>'
+    ? '<a href="javascript:void(0)" ' + actAttrs('openReadmeModal', first.repo_url, first.name) + ' class="readme-link" title="README 보기">README</a>'
     : '';
   const repoTypeLabel = first.repo_type === 'plugin' ? '대시보드' : '통합구성요소';
   const branchRows = branches.map(r => branchRowHTML(r)).join('');
 
   return '<div class="repo-group' + (hasAnyUpdate ? ' has-update' : '') + '">'
     + '<div class="group-header">'
-    + '<div class="group-icon" ' + iconClick + '>' + iconContent + '</div>'
+    + '<div class="group-icon" ' + repoClick + '>' + iconContent + '</div>'
     + '<div style="flex:1;min-width:0;">'
     + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
-    + '<div class="group-title" ' + titleClick + '>' + esc(first.name) + '</div>'
+    + '<div class="group-title" ' + repoClick + '>' + esc(first.name) + '</div>'
     + readmeLink
     + '</div>'
     + '<div class="group-component-id"><span class="group-component-code">' + esc(componentId) + '</span> ' + repoTypeLabel + '</div>'
@@ -918,10 +922,10 @@ function branchRowHTML(r) {
       + 'title="이 저장소에는 릴리즈/태그가 없어 커밋 추적만 가능합니다. 릴리즈가 생성되면 전환할 수 있습니다.">커밋 추적</span>';
   } else if (r.update_mode === 'commit') {
     updateModeBadge = '<span class="badge" style="background:rgba(124,77,255,.15);color:#9c7ae8;cursor:pointer" '
-      + 'onclick="setUpdateMode(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'release\')" title="릴리즈 모드로 변경">커밋 추적</span>';
+      + actAttrs('setUpdateMode', r.component_id, r.branch, 'release') + ' title="릴리즈 모드로 변경">커밋 추적</span>';
   } else {
     updateModeBadge = '<span class="badge" style="background:rgba(3,169,244,.1);color:#0277bd;cursor:pointer" '
-      + 'onclick="setUpdateMode(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'commit\')" title="커밋 추적 모드로 변경">릴리즈</span>';
+      + actAttrs('setUpdateMode', r.component_id, r.branch, 'commit') + ' title="커밋 추적 모드로 변경">릴리즈</span>';
   }
 
   const isSingleBranch = repos.filter(repo => repo.component_id === r.component_id).length <= 1;
@@ -932,7 +936,7 @@ function branchRowHTML(r) {
     + (isSingleBranch ? ' title="브랜치가 하나뿐인 저장소는 비활성화할 수 없습니다"' : '')
     + '><input type="checkbox"' + (r.active ? ' checked' : '')
     + (toggleDisabled ? ' disabled' : '')
-    + ' onchange="toggleBranch(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',this.checked)">'
+    + ' ' + changeActAttrs('toggleBranch', r.component_id, r.branch) + '>'
     + '<span class="toggle-slider"></span></label>'
     + '</div>';
 
@@ -940,21 +944,21 @@ function branchRowHTML(r) {
   if (busy) {
     actions = '<button class="btn btn-primary btn-sm" disabled>⏳ 처리 중...</button>';
   } else if (!r.active) {
-    actions = '<button class="btn btn-danger btn-sm btn-remove" onclick="removeRepo(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">등록 해제</button>';
+    actions = '<button class="btn btn-danger btn-sm btn-remove" ' + actAttrs('removeRepo', r.component_id, r.branch, r.name) + '>등록 해제</button>';
   } else if (!r.is_installed) {
-    actions = '<button class="btn btn-success btn-sm" onclick="install(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">⬇ 설치</button>'
-      + '<button class="btn btn-danger btn-sm btn-remove" onclick="removeRepo(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">등록 해제</button>';
+    actions = '<button class="btn btn-success btn-sm" ' + actAttrs('install', r.component_id, r.branch, r.name) + '>⬇ 설치</button>'
+      + '<button class="btn btn-danger btn-sm btn-remove" ' + actAttrs('removeRepo', r.component_id, r.branch, r.name) + '>등록 해제</button>';
   } else if (r.has_update) {
-    actions = '<button class="btn btn-warning btn-sm" onclick="install(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">⬆ 업데이트</button>'
-      + '<button class="btn btn-danger btn-sm" onclick="uninstall(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">컴포넌트 삭제</button>'
-      + '<button class="btn btn-ghost btn-sm btn-remove" onclick="removeRepo(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">등록 해제</button>';
+    actions = '<button class="btn btn-warning btn-sm" ' + actAttrs('install', r.component_id, r.branch, r.name) + '>⬆ 업데이트</button>'
+      + '<button class="btn btn-danger btn-sm" ' + actAttrs('uninstall', r.component_id, r.branch, r.name) + '>컴포넌트 삭제</button>'
+      + '<button class="btn btn-ghost btn-sm btn-remove" ' + actAttrs('removeRepo', r.component_id, r.branch, r.name) + '>등록 해제</button>';
   } else {
     const reinstallBtn = isReleaseType
-      ? '<button class="btn btn-ghost btn-sm" onclick="openReleaseModal(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\',\'' + esc(r.installed_version || '') + '\')">🔄 재설치</button>'
-      : '<button class="btn btn-ghost btn-sm" onclick="reinstall(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">🔄 재설치</button>';
+      ? '<button class="btn btn-ghost btn-sm" ' + actAttrs('openReleaseModal', r.component_id, r.branch, r.name, r.installed_version || '') + '>🔄 재설치</button>'
+      : '<button class="btn btn-ghost btn-sm" ' + actAttrs('reinstall', r.component_id, r.branch, r.name) + '>🔄 재설치</button>';
     actions = reinstallBtn
-      + '<button class="btn btn-danger btn-sm" onclick="uninstall(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">컴포넌트 삭제</button>'
-      + '<button class="btn btn-ghost btn-sm btn-remove" onclick="removeRepo(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\')">등록 해제</button>';
+      + '<button class="btn btn-danger btn-sm" ' + actAttrs('uninstall', r.component_id, r.branch, r.name) + '>컴포넌트 삭제</button>'
+      + '<button class="btn btn-ghost btn-sm btn-remove" ' + actAttrs('removeRepo', r.component_id, r.branch, r.name) + '>등록 해제</button>';
   }
 
   // 브랜치명 클릭 → 추적 브랜치 변경. 커밋 추적(update_mode="commit") 등록만
@@ -962,7 +966,7 @@ function branchRowHTML(r) {
   // 개념이 없다(services.py의 _do_change_branch 참고).
   const branchNameHtml = r.update_mode === 'commit'
     ? '<span class="branch-name branch-name-clickable" title="클릭하여 추적 브랜치 변경" '
-      + 'onclick="openBranchChangeModal(\'' + esc(r.component_id) + '\',\'' + esc(r.branch) + '\',\'' + esc(r.name) + '\',\'' + esc(r.repo_url) + '\')">'
+      + actAttrs('openBranchChangeModal', r.component_id, r.branch, r.name, r.repo_url) + '>'
       + esc(r.branch) + '</span>'
     : '<span class="branch-name">' + esc(r.branch) + '</span>';
 
@@ -982,7 +986,33 @@ function branchRowHTML(r) {
 }
 
 function esc(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+// ── 버튼 동작 (이벤트 위임) ──
+// 브랜치·태그·표시 이름 같은 값은 인라인 onclick의 JS 문자열에 넣지 않는다. 작은따옴표가 든
+// 값이 문자열을 벗어나 코드로 실행될 수 있기 때문이다. 대신 동작 이름과 인자를 data-* 속성
+// (인자는 JSON)에 넣고, 아래 click/change 위임 처리기가 PANEL_ACTIONS의 함수를 호출한다.
+function actAttrs(action, ...args) {
+  return 'data-act="' + esc(action) + '" data-args="' + esc(JSON.stringify(args)) + '"';
+}
+// 체크박스처럼 change 이벤트로 동작하는 요소용. 호출할 때 checked 값이 인자 끝에 붙는다.
+function changeActAttrs(action, ...args) {
+  return 'data-change-act="' + esc(action) + '" data-change-args="' + esc(JSON.stringify(args)) + '"';
+}
+
+// 등록된 동작만 호출한다. 인자 JSON이 깨졌거나 배열이 아니면 아무것도 하지 않는다.
+function runPanelAction(name, argsJson, actions, extra) {
+  if (!name || !Object.prototype.hasOwnProperty.call(actions, name)) return;
+  let args;
+  try { args = JSON.parse(argsJson || '[]'); } catch (e) { return; }
+  if (!Array.isArray(args)) return;
+  return actions[name](...args, ...(extra || []));
+}
+
+// 저장소 페이지 열기. repo_url은 서버가 owner/repo 형식으로 검증한 값이다.
+function openRepoPage(repoUrl) {
+  window.open('https://github.com/' + encodeURI(repoUrl), '_blank', 'noopener');
 }
 
 // README는 등록된 외부 저장소가 정하는 내용이다. marked는 raw HTML(<img onerror> 등)을
@@ -1610,6 +1640,32 @@ function toast(msg, type, duration) {
   el.append(icon, text);
   $el('toastContainer').appendChild(el);
   setTimeout(() => el.remove(), duration);
+}
+
+const PANEL_ACTIONS = {
+  install, reinstall, uninstall, removeRepo, setUpdateMode, toggleBranch,
+  openReleaseModal, openBranchChangeModal, openReadmeModal, openRepoPage,
+};
+
+// 패널은 HA 화면의 shadow DOM 안에 있으므로 e.target 대신 composedPath()에서
+// data-* 속성이 있는 요소를 찾는다. 스크립트는 페이지당 한 번만 실행되므로 한 번만 등록한다.
+function _panelActionTarget(e, attr) {
+  const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+  return path.find(n => n && n.dataset && n.dataset[attr] !== undefined) || null;
+}
+if (!window._privateHacsActions) {
+  window._privateHacsActions = true;
+  document.addEventListener('click', e => {
+    const el = _panelActionTarget(e, 'act');
+    if (!el) return;
+    e.preventDefault();
+    runPanelAction(el.dataset.act, el.dataset.args, PANEL_ACTIONS, []);
+  });
+  document.addEventListener('change', e => {
+    const el = _panelActionTarget(e, 'changeAct');
+    if (!el) return;
+    runPanelAction(el.dataset.changeAct, el.dataset.changeArgs, PANEL_ACTIONS, [el.checked]);
+  });
 }
 
 if (!window._privateHacsKeydown) {

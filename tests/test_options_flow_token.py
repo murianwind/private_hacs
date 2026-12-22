@@ -10,7 +10,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.private_hacs.config_flow import PrivateHacsOptionsFlow
-from custom_components.private_hacs.const import CONF_GITHUB_TOKEN, CONF_REPOS
+from custom_components.private_hacs.const import CONF_GITHUB_TOKEN, CONF_REMOVE_TOKEN, CONF_REPOS
 
 FLOW_MODULE = "custom_components.private_hacs.config_flow"
 
@@ -25,12 +25,15 @@ def _make_flow(current_token: str | None):
     return flow, entry
 
 
-async def _submit(flow, token: str, valid: bool = True):
+async def _submit(flow, token: str, valid: bool = True, remove: bool | None = None):
     client = MagicMock()
     client.validate_token = AsyncMock(return_value=valid)
+    user_input = {CONF_GITHUB_TOKEN: token}
+    if remove is not None:
+        user_input[CONF_REMOVE_TOKEN] = remove
     with patch(f"{FLOW_MODULE}.async_get_clientsession"), \
          patch(f"{FLOW_MODULE}.GitHubClient", return_value=client):
-        return await flow.async_step_init({CONF_GITHUB_TOKEN: token})
+        return await flow.async_step_init(user_input)
 
 
 class TestOptionsFlowTokenReload:
@@ -64,15 +67,15 @@ class TestOptionsFlowTokenReload:
         assert result["type"] == "create_entry"
         flow.hass.config_entries.async_schedule_reload.assert_not_called()
 
-    async def test_given_token__when_token_cleared__then_entry_reloaded(self):
+    async def test_given_token__when_remove_token_checked__then_cleared_and_reloaded(self):
         """
         Given: 'old' 토큰으로 설정된 entry
-        When:  옵션 플로우에서 토큰을 비운다 (공개 저장소만 사용)
+        When:  옵션 플로우에서 토큰 칸을 비우고 '토큰 삭제'를 선택한다 (공개 저장소만 사용)
         Then:  토큰이 None으로 저장되고 entry를 다시 로드한다
         """
         flow, entry = _make_flow("old")
 
-        await _submit(flow, "")
+        await _submit(flow, "", remove=True)
 
         flow.hass.config_entries.async_update_entry.assert_called_once_with(
             entry, data={CONF_GITHUB_TOKEN: None, CONF_REPOS: []}
@@ -106,20 +109,49 @@ class TestOptionsFlowTokenReload:
         flow.hass.config_entries.async_update_entry.assert_not_called()
         flow.hass.config_entries.async_schedule_reload.assert_not_called()
 
-    async def test_given_token__when_blank_spaces_submitted__then_cleared_and_reloaded(self):
+    async def test_given_token__when_blank_spaces_submitted__then_existing_token_kept(self):
         """
         Given: 'old' 토큰으로 설정된 entry
-        When:  공백만 있는 토큰을 저장한다
-        Then:  공백을 지운 빈 값으로 보아 None으로 저장하고 다시 로드한다
+        When:  공백만 있는 토큰을 저장한다 ('토큰 삭제'는 선택하지 않음)
+        Then:  빈 값으로 보아 기존 토큰을 그대로 두고 다시 로드하지 않는다
         """
         flow, entry = _make_flow("old")
 
         await _submit(flow, "   ")
 
         flow.hass.config_entries.async_update_entry.assert_called_once_with(
-            entry, data={CONF_GITHUB_TOKEN: None, CONF_REPOS: []}
+            entry, data={CONF_GITHUB_TOKEN: "old", CONF_REPOS: []}
         )
-        flow.hass.config_entries.async_schedule_reload.assert_called_once_with("test_entry_id")
+        flow.hass.config_entries.async_schedule_reload.assert_not_called()
+
+    async def test_given_token__when_empty_submitted__then_existing_token_kept(self):
+        """
+        Given: 'old' 토큰으로 설정된 entry
+        When:  토큰 칸을 비운 채 저장한다 (기본값이 빈칸이라 그대로 저장한 경우)
+        Then:  기존 토큰을 그대로 두고 다시 로드하지 않는다
+        """
+        flow, entry = _make_flow("old")
+
+        await _submit(flow, "", remove=False)
+
+        flow.hass.config_entries.async_update_entry.assert_called_once_with(
+            entry, data={CONF_GITHUB_TOKEN: "old", CONF_REPOS: []}
+        )
+        flow.hass.config_entries.async_schedule_reload.assert_not_called()
+
+    async def test_given_token__when_new_token_and_remove_both_set__then_new_token_saved(self):
+        """
+        Given: 'old' 토큰으로 설정된 entry
+        When:  새 토큰을 입력하고 '토큰 삭제'도 선택한다
+        Then:  입력한 새 토큰을 저장한다 (입력값이 우선)
+        """
+        flow, entry = _make_flow("old")
+
+        await _submit(flow, "new", remove=True)
+
+        flow.hass.config_entries.async_update_entry.assert_called_once_with(
+            entry, data={CONF_GITHUB_TOKEN: "new", CONF_REPOS: []}
+        )
 
     async def test_given_no_token__when_new_token_saved__then_entry_reloaded(self):
         """
@@ -160,3 +192,47 @@ class TestOptionsFlowTokenReload:
         assert result["type"] == "form"
         flow.hass.config_entries.async_update_entry.assert_not_called()
         flow.hass.config_entries.async_schedule_reload.assert_not_called()
+
+
+class TestOptionsFormDoesNotExposeToken:
+
+    async def test_given_saved_token__when_form_opened__then_token_not_sent_as_default(self):
+        """
+        Given: 'secret' 토큰으로 설정된 entry
+        When:  옵션 폼을 연다
+        Then:  폼 스키마 어디에도 저장된 토큰이 기본값·추천값으로 들어가지 않는다
+        """
+        flow, _entry = _make_flow("secret")
+
+        result = await flow.async_step_init(None)
+
+        for key in result["data_schema"].schema:
+            assert getattr(key, "default", lambda: None)() != "secret"
+            assert (getattr(key, "description", None) or {}).get("suggested_value") != "secret"
+
+    async def test_given_saved_token__when_form_opened__then_token_field_is_password(self):
+        """
+        Given: 토큰이 설정된 entry
+        When:  옵션 폼을 연다
+        Then:  토큰 칸은 password 입력이고, '토큰 삭제' 선택지가 함께 보인다
+        """
+        flow, _entry = _make_flow("secret")
+
+        result = await flow.async_step_init(None)
+
+        fields = {str(k): v for k, v in result["data_schema"].schema.items()}
+        assert fields[CONF_GITHUB_TOKEN].config["type"] == "password"
+        assert CONF_REMOVE_TOKEN in fields
+
+    async def test_given_no_token__when_form_opened__then_remove_option_hidden(self):
+        """
+        Given: 토큰 없이 설정된 entry
+        When:  옵션 폼을 연다
+        Then:  지울 토큰이 없으므로 '토큰 삭제' 선택지는 보이지 않는다
+        """
+        flow, _entry = _make_flow(None)
+
+        result = await flow.async_step_init(None)
+
+        fields = {str(k) for k in result["data_schema"].schema}
+        assert CONF_REMOVE_TOKEN not in fields

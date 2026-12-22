@@ -83,7 +83,13 @@ GitHub → Settings → Developer settings → **Personal access tokens** → **
 
 - Private 저장소: 위에서 발급한 PAT 입력
 
-> 토큰은 HA 내부 스토리지에 암호화되어 저장됩니다.
+> 토큰은 암호화되지 않고 HA 설정 폴더(`.storage/core.config_entries`)에 그대로 저장되며, HA 백업에도 포함됩니다.  
+> 그래서 필요한 저장소만 고르고 **Contents: Read-only** 권한만 준 Fine-grained token을 권장합니다.
+
+토큰을 바꾸거나 지우려면 **Settings → Devices & Services → Private HACS → 구성(⚙)** 에서 합니다.
+- 새 토큰을 입력하면 그 토큰으로 바뀝니다.
+- 빈칸으로 저장하면 지금 토큰을 그대로 씁니다. (저장된 토큰은 화면에 다시 보여 주지 않습니다)
+- 토큰을 지우려면 **토큰 삭제**를 선택하고 저장합니다.
 
 ### 3. 저장소 추가 (패널에서)
 
@@ -157,6 +163,8 @@ Private HACS: my_integration  dev 브랜치  (비공개 저장소 커밋 추적)
 ## HA 서비스
 
 자동화나 스크립트에서 직접 호출할 수 있습니다.
+
+> 모든 Private HACS 서비스는 관리자만 호출할 수 있습니다. 관리자가 아닌 HA 사용자가 화면이나 API로 호출하면 권한 오류로 거부됩니다. (사용자 정보 없이 실행되는 자동화에서는 그대로 동작합니다. 관리자가 아닌 사용자가 직접 실행한 스크립트에서 부르면 거부될 수 있습니다)
 
 ### `private_hacs.install`
 ```yaml
