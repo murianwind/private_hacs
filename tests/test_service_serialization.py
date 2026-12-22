@@ -236,6 +236,7 @@ async def test_given_change_running__when_update_entity_installs__then_it_waits(
     entity.hass = hass
     entity._component_id = _COMPONENT
     entity._branch = "main"
+    entity._context = None  # 사용자 정보 없는 호출(자동화) — 관리자 확인 대상 아님
     lock = services._mutation_lock(hass)
 
     await lock.acquire()

@@ -226,3 +226,95 @@ class TestCallServiceFailure:
         Then:  정상 완료된다
         """
         assert self._call({"id": 1, "type": "result", "success": True, "result": None}) == {"ok": True}
+
+
+class TestBindPanelActions:
+    """bindPanelActions: 패널 요소(루트)에만 처리기를 달고, 그 안의 요소만 처리한다.
+
+    change 이벤트는 shadow root를 넘지 않으므로(composed:false) document가 아니라 패널
+    루트에 처리기를 단다. 실제 브라우저 동작은 test_panel_actions_browser.py가 확인한다.
+    """
+
+    def _run(self, events: list[dict]) -> dict:
+        script = "\n".join([
+            _panel_function(HTML, "runPanelAction"),
+            _panel_function(HTML, "bindPanelActions"),
+            """
+            const calls = [];
+            const PANEL_ACTIONS = {
+              install: (...a) => calls.push(['install', a]),
+              toggleBranch: (...a) => calls.push(['toggleBranch', a]),
+            };
+            function makeEl(dataset, inside, extra) {
+              const el = Object.assign({ dataset, inside }, extra || {});
+              el.closest = sel => {
+                const key = sel === '[data-act]' ? 'act' : 'changeAct';
+                return dataset[key] !== undefined ? el : null;
+              };
+              return el;
+            }
+            const handlers = {};
+            let added = 0;
+            const root = {
+              addEventListener: (type, fn) => { added += 1; (handlers[type] = handlers[type] || []).push(fn); },
+              contains: el => el.inside,
+            };
+            bindPanelActions(root);
+            bindPanelActions(root);  // 두 번 불러도 한 번만 단다
+            let prevented = 0;
+            for (const ev of JSON.parse(process.argv[1])) {
+              const target = makeEl(ev.dataset, ev.inside, ev.checked === undefined ? {} : { checked: ev.checked });
+              for (const fn of handlers[ev.type] || []) fn({ target, preventDefault: () => { prevented += 1; } });
+            }
+            console.log(JSON.stringify({ calls, added, prevented, types: Object.keys(handlers).sort() }));
+            """,
+        ])
+        return json.loads(_node(script, json.dumps(events)))
+
+    def test_given_panel_root__when_bound_twice__then_click_and_change_handlers_added_once(self):
+        """
+        Given: 패널 루트 요소
+        When:  bindPanelActions를 두 번 부른다 (패널을 다시 열 때마다 부름)
+        Then:  click과 change 처리기가 한 번씩만 붙는다
+        """
+        out = self._run([])
+        assert out["added"] == 2 and out["types"] == ["change", "click"]
+
+    def test_given_install_button__when_clicked__then_install_called_with_args(self):
+        """
+        Given: 패널 안의 설치 버튼 (data-act=install)
+        When:  클릭한다
+        Then:  install이 원래 인자로 한 번 호출된다
+        """
+        out = self._run([{"type": "click", "inside": True,
+                          "dataset": {"act": "install", "args": json.dumps(["c", EVIL, EVIL])}}])
+        assert out["calls"] == [["install", ["c", EVIL, EVIL]]] and out["prevented"] == 1
+
+    def test_given_branch_toggle__when_changed__then_toggle_branch_called_with_checked(self):
+        """
+        Given: 패널 안의 브랜치 토글 (data-change-act=toggleBranch)
+        When:  체크를 바꾼다
+        Then:  toggleBranch가 인자 끝에 checked 값을 붙여 호출된다
+        """
+        out = self._run([{"type": "change", "inside": True, "checked": False,
+                          "dataset": {"changeAct": "toggleBranch", "changeArgs": json.dumps(["c", "dev"])}}])
+        assert out["calls"] == [["toggleBranch", ["c", "dev", False]]]
+
+    def test_given_element_outside_panel__when_clicked__then_ignored(self):
+        """
+        Given: 패널 밖의 data-act 요소 (HA의 다른 화면 등)
+        When:  클릭한다
+        Then:  아무 동작도 호출하지 않고 기본 동작도 막지 않는다
+        """
+        out = self._run([{"type": "click", "inside": False,
+                          "dataset": {"act": "install", "args": "[]"}}])
+        assert out["calls"] == [] and out["prevented"] == 0
+
+    def test_given_panel__when_scanned__then_no_document_level_action_listener(self):
+        """
+        Given: panel.html 원본
+        When:  동작 처리기를 어디에 다는지 본다
+        Then:  document에 click/change 동작 처리기를 달지 않는다 (패널 밖 요소에 반응하지 않도록)
+        """
+        assert not re.search(r"document\.addEventListener\('(click|change)'", HTML)
+        assert "bindPanelActions(" in _panel_function(HTML, "loadData")

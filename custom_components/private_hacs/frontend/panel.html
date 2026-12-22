@@ -762,6 +762,7 @@ async function fetchRepos() {
 }
 
 async function loadData() {
+  bindPanelActions(window.__privateHacsPanel || document.body);
   try { repos = await fetchRepos(); }
   catch (err) {
     toast('데이터 로드 실패: ' + err.message, 'error', 8000);
@@ -1647,23 +1648,22 @@ const PANEL_ACTIONS = {
   openReleaseModal, openBranchChangeModal, openReadmeModal, openRepoPage,
 };
 
-// 패널은 HA 화면의 shadow DOM 안에 있으므로 e.target 대신 composedPath()에서
-// data-* 속성이 있는 요소를 찾는다. 스크립트는 페이지당 한 번만 실행되므로 한 번만 등록한다.
-function _panelActionTarget(e, attr) {
-  const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
-  return path.find(n => n && n.dataset && n.dataset[attr] !== undefined) || null;
-}
-if (!window._privateHacsActions) {
-  window._privateHacsActions = true;
-  document.addEventListener('click', e => {
-    const el = _panelActionTarget(e, 'act');
-    if (!el) return;
+// 동작 처리기는 document가 아니라 패널 요소(루트)에 단다. HA는 패널을 shadow DOM 안에
+// 띄우는데 change 이벤트는 shadow root를 넘지 않고(composed:false), document에 달면
+// 패널을 떠난 뒤 HA의 다른 화면 요소에도 반응하기 때문이다. 패널을 열 때마다 새 루트가
+// 만들어지므로 loadData에서 부르고, 같은 루트에는 한 번만 단다.
+function bindPanelActions(root) {
+  if (!root || root._privateHacsActionsBound) return;
+  root._privateHacsActionsBound = true;
+  root.addEventListener('click', e => {
+    const el = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+    if (!el || !root.contains(el)) return;
     e.preventDefault();
     runPanelAction(el.dataset.act, el.dataset.args, PANEL_ACTIONS, []);
   });
-  document.addEventListener('change', e => {
-    const el = _panelActionTarget(e, 'changeAct');
-    if (!el) return;
+  root.addEventListener('change', e => {
+    const el = e.target && e.target.closest ? e.target.closest('[data-change-act]') : null;
+    if (!el || !root.contains(el)) return;
     runPanelAction(el.dataset.changeAct, el.dataset.changeArgs, PANEL_ACTIONS, [el.checked]);
   });
 }

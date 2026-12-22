@@ -80,3 +80,36 @@ async def test_given_no_user_context__when_call_service__then_handled(hass):
         async_register_services(hass)
         await hass.services.async_call(DOMAIN, "refresh", {}, blocking=True)
     inner.assert_awaited_once()
+
+
+class _Entity:
+    """async_install만 쓰는 최소 대역 (hass와 _context만 있으면 된다)."""
+
+    def __init__(self, hass, context):
+        self.hass = hass
+        self._context = context
+        self._component_id = "my_comp"
+        self._branch = "main"
+
+
+@pytest.mark.parametrize("who, allowed", [("read_only", False), ("admin", True), ("none", True)])
+async def test_given_user__when_update_entity_install__then_only_admin_or_automation_allowed(
+    hass, hass_read_only_user, hass_admin_user, who, allowed
+):
+    """
+    Given: 관리자가 아닌 사용자 / 관리자 / 사용자 정보 없는 호출(자동화)
+    When:  update 엔티티의 설치(update.install → async_install)를 실행한다
+    Then:  관리자가 아니면 Unauthorized이고 설치하지 않는다. 관리자와 자동화는 설치한다
+    """
+    from custom_components.private_hacs.update import PrivateHacsUpdateEntity
+
+    user_id = {"read_only": hass_read_only_user.id, "admin": hass_admin_user.id, "none": None}[who]
+    entity = _Entity(hass, Context(user_id=user_id))
+    with patch("custom_components.private_hacs.services._do_install", AsyncMock()) as inner:
+        if allowed:
+            await PrivateHacsUpdateEntity.async_install(entity, None, False)
+            inner.assert_awaited_once()
+        else:
+            with pytest.raises(Unauthorized):
+                await PrivateHacsUpdateEntity.async_install(entity, None, False)
+            inner.assert_not_called()

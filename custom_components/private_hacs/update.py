@@ -6,6 +6,7 @@ import logging
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -262,6 +263,18 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
         return self.release_summary
 
     async def async_install(self, version: str | None, backup: bool, **kwargs) -> None:
+        """설치합니다. 서비스와 같게 관리자만 설치할 수 있습니다.
+
+        update.install은 Private HACS 서비스를 거치지 않으므로 여기서 호출한 사용자를
+        확인한다. 사용자 정보가 없는 호출(자동화 등)은 그대로 허용한다.
+        """
+        context = self._context
+        user_id = context.user_id if context else None
+        if user_id is not None:
+            user = await self.hass.auth.async_get_user(user_id)
+            if user is None or not user.is_admin:
+                raise Unauthorized(context=context)
+
         from .services import _do_install
         await _do_install(
             self.hass,
