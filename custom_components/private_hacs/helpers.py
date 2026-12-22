@@ -1,11 +1,18 @@
 """Shared helper utilities for Private HACS."""
 from __future__ import annotations
 
+import asyncio
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import quote
 
 import voluptuous as vol
+
+from homeassistant.core import HomeAssistant
+
+from .const import DOMAIN
 
 # component_id는 custom_components/{id}/, www/community/{id}/ 경로에 그대로 쓰여
 # rmtree/copytree의 대상이 된다. 통합구성요소 도메인(snake_case)과 카드 저장소
@@ -144,3 +151,48 @@ def drop_invalid_branch_entries(repos: list[dict]) -> tuple[list[dict], list[dic
         if len(siblings) == 1:
             siblings[0]["active"] = True
     return kept, dropped
+
+
+# ------------------------------------------------------------------
+# 변경 작업 직렬화 락
+# ------------------------------------------------------------------
+
+# hass.data[DOMAIN]은 entry_id → entry_data 구조이므로 락은 별도 키에 둔다.
+_MUTATION_LOCK_KEY = f"{DOMAIN}_mutation_lock"
+_MUTATION_OWNER_KEY = f"{DOMAIN}_mutation_lock_owner"
+
+
+def mutation_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """설치·삭제·저장소 변경 작업과 주기 폴링이 함께 쓰는 락을 돌려줍니다.
+
+    이 작업들은 await 사이에 entry.data, store, 설치 디렉터리를 읽고 쓰므로
+    한 번에 하나씩만 실행해야 한다. 서비스 호출, update 엔티티의 설치, coordinator
+    폴링이 같은 락을 쓰도록 hass 단위로 하나만 만든다. 통합을 다시 불러오는 동안
+    실행 중인 작업이 있을 수 있으므로 언로드 때 지우지 않는다.
+    """
+    lock = hass.data.get(_MUTATION_LOCK_KEY)
+    if lock is None:
+        lock = hass.data[_MUTATION_LOCK_KEY] = asyncio.Lock()
+    return lock
+
+
+@asynccontextmanager
+async def hold_mutation_lock(hass: HomeAssistant) -> AsyncIterator[None]:
+    """변경 작업 락을 잡습니다. 지금 작업(task)이 이미 잡고 있으면 그대로 진행합니다.
+
+    asyncio.Lock은 재진입되지 않으므로, 변경 작업이 락을 잡은 채 같은 작업 안에서
+    coordinator.async_refresh()를 부르면 폴링이 락을 기다리며 교착한다. 그래서 락을
+    잡은 작업을 기록해 두고, 같은 작업에서 다시 들어오면 기다리지 않는다. 다른
+    작업(주기 폴링 등)은 락이 풀릴 때까지 기다린다.
+    """
+    task = asyncio.current_task()
+    lock = mutation_lock(hass)
+    if lock.locked() and hass.data.get(_MUTATION_OWNER_KEY) is task:
+        yield
+        return
+    async with lock:
+        hass.data[_MUTATION_OWNER_KEY] = task
+        try:
+            yield
+        finally:
+            hass.data.pop(_MUTATION_OWNER_KEY, None)

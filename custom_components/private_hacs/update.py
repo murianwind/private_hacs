@@ -166,6 +166,10 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
         # latest_version과 동일한 "1순위 SHA, 2순위 manifest 버전" 원칙을
         # 적용해, 알림 등에서 "0.1.0 → fd0410e"처럼 서로 다른 종류의 값이
         # 비교되지 않고 "abc1234 → fd0410e"처럼 같은 형식으로 비교되게 한다.
+        # 설치 디렉터리가 없으면(수동 삭제, 외부 도구 등) store 기록이 남아 있어도
+        # 설치되지 않은 것으로 본다. 패널도 이 값으로 설치 여부를 판단한다.
+        if self._repo_data.get("is_installed") is False:
+            return None
         manifest_version = self._repo_data.get("installed_version")
         if self._repo_data.get("update_mode") == "commit":
             sha = self._repo_data.get("installed_commit_sha")

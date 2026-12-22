@@ -56,6 +56,22 @@ def test_get_branch__given_no_data__when_accessed__then_returns_empty_dict():
     assert result == {}
 
 
+def test_get_component__given_branches__when_accessed__then_returns_copy_of_all_branches():
+    """
+    Given: my_comp의 main·dev 기록 (dev는 등록 해제한 브랜치일 수 있음)
+    When:  get_component("my_comp") 호출
+    Then:  두 브랜치 기록을 모두 돌려주고, 돌려받은 값을 바꿔도 store는 그대로다
+    """
+    store = _make_store_with_data({"my_comp": {"main": {"installed_version": "1.0"}, "dev": {}}})
+
+    result = store.get_component("my_comp")
+    result["main"]["installed_version"] = "x"
+
+    assert set(result) == {"main", "dev"}
+    assert store.get_branch("my_comp", "main")["installed_version"] == "1.0"
+    assert store.get_component("none") == {}
+
+
 def test_installed_version__given_version_stored__when_accessed__then_returns_version():
     """
     Given: installed_version 저장됨

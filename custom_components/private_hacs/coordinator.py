@@ -19,7 +19,7 @@ from .const import (
     REPO_TYPE_PLUGIN,
 )
 from .github import GitHubClient
-from .helpers import component_path, is_valid_component_id
+from .helpers import component_path, hold_mutation_lock, is_valid_component_id
 from .store import RepositoryStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,6 +27,11 @@ _LOGGER = logging.getLogger(__name__)
 # update_mode 값
 UPDATE_MODE_RELEASE = "release"   # 릴리즈/태그 기준 (기본값)
 UPDATE_MODE_COMMIT  = "commit"    # 브랜치 HEAD 커밋 기준
+
+# store의 브랜치 기록 키: 디스크(custom_components/{id}/)의 파일이 다른 브랜치 것이라
+# manifest.json 버전을 이 브랜치의 설치 버전으로 자동 감지하면 안 된다는 표시.
+# 다른 브랜치를 설치하거나 추적 브랜치를 바꿀 때 붙이고, 이 브랜치를 설치하면 지운다.
+SKIP_MANIFEST_DETECT = "skip_manifest_detect"
 
 
 _V_PREFIX_RE = re.compile(r"^v(?=\d)")
@@ -67,6 +72,14 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
         self.store = store
 
     async def _async_update_data(self) -> dict[str, dict]:
+        # 폴링도 store와 상태를 쓰므로 설치·삭제·저장소 변경과 같은 락 안에서 실행한다.
+        # 그렇지 않으면 GitHub 응답을 기다리는 사이에 끝난 변경 결과를 오래된 값으로
+        # 되돌릴 수 있다. 변경 작업이 락을 잡은 채 부른 갱신은 기다리지 않는다.
+        async with hold_mutation_lock(self.hass):
+            return await self._collect_states()
+
+    async def _collect_states(self) -> dict[str, dict]:
+        """등록된 모든 저장소의 상태를 계산합니다."""
         results: dict[str, dict] = {}
 
         # component_id별 설치 여부 / has_icon을 한 번만 확인
@@ -459,6 +472,11 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
         if not active:
             return None, "none"
 
+        # custom_components/{component_id}/는 브랜치와 관계없이 하나다. 디스크
+        # 파일이 이 브랜치 것인지 알 수 없으면 자동 감지하지 않는다.
+        if not self._can_detect_from_disk(component_id, branch):
+            return None, "none"
+
         # 프론트엔드 카드(plugin)는 manifest.json이 없다 — 설치 시 store에
         # 직접 기록한 릴리즈 태그만 신뢰한다(디스크 자동 감지 대상 아님).
         if repo_type == REPO_TYPE_PLUGIN:
@@ -471,6 +489,27 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             return manifest_version, "manifest"
 
         return None, "none"
+
+    def _can_detect_from_disk(self, component_id: str, branch: str) -> bool:
+        """디스크의 manifest 버전을 이 브랜치의 설치 버전으로 볼 수 있는지.
+
+        다음이면 디스크 파일이 이 브랜치 것인지 알 수 없어 감지하지 않는다.
+        - 같은 component_id로 브랜치가 여럿 등록됨
+        - 이 브랜치에 감지 금지 표시가 있음 (다른 브랜치를 설치했거나 추적 브랜치를 바꿈)
+        - 다른 브랜치(등록 해제한 브랜치 포함)에 Private HACS 설치 기록이나 감지 금지
+          표시가 남아 있음 (그 브랜치 파일이 디스크에 있을 수 있음)
+        브랜치가 하나뿐이고 Private HACS 설치 기록이 없을 때(HACS 등 다른 도구로 설치한
+        파일)만 감지한다. 설치 파일을 지우면(uninstall) 기록도 함께 지워진다.
+        """
+        if sum(1 for r in self.repos if r.get("component_id") == component_id) > 1:
+            return False
+        for other, record in self.store.get_component(component_id).items():
+            if other == branch:
+                if record.get(SKIP_MANIFEST_DETECT):
+                    return False
+            elif record.get("installed_version") or SKIP_MANIFEST_DETECT in record:
+                return False
+        return True
 
     def _read_manifest_version_sync(self, component_id: str) -> str | None:
         try:
