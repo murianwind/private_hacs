@@ -241,10 +241,11 @@ class GitHubClient:
             for rel_path, sha in remote_files.items()
         )
 
-    async def get_readme(self, repo: str, branch: str | None = None) -> str | None:
-        """README 내용(base64 디코딩)을 돌려줍니다.
+    async def get_readme(self, repo: str, branch: str | None = None) -> dict | None:
+        """README 내용(base64 디코딩)과 저장소 안 경로를 {"content", "path"}로 돌려줍니다.
 
-        branch가 없으면 ref 없이 저장소 기본 브랜치의 README를 조회한다. README가 없으면(404)
+        branch가 없으면 ref 없이 저장소 기본 브랜치의 README를 조회한다. GitHub는 루트뿐 아니라
+        docs/·.github/의 README도 돌려주므로 경로를 함께 넘긴다. README가 없으면(404)
         None이고, 인증·권한·서버 오류는 '내용 없음'과 구분되도록 예외로 알린다.
         """
         url = f"{_GITHUB_API}/repos/{_repo(repo)}/readme"
@@ -257,8 +258,38 @@ class GitHubClient:
                 raise _api_error("README 조회", repo, resp.status)
             data = await resp.json()
             if data.get("encoding") == "base64":
-                return base64.b64decode(data["content"]).decode("utf-8")
+                return {
+                    "content": base64.b64decode(data["content"]).decode("utf-8"),
+                    "path": data.get("path") or "README.md",
+                }
             return None
+
+    async def get_file_bytes(
+        self, repo: str, path: str, ref: str | None, max_bytes: int
+    ) -> bytes | None:
+        """저장소 파일 하나의 내용을 돌려줍니다 (최대 max_bytes).
+
+        ref가 없으면 저장소 기본 브랜치에서 읽는다. 파일이 없으면(404) None이고,
+        max_bytes보다 크거나 인증·권한·서버 오류면 예외로 알린다.
+        """
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/contents/{quote(path, safe='/')}"
+        if ref:
+            url += f"?ref={ref_query(ref)}"
+        headers = {**self._headers(), "Accept": "application/vnd.github.raw"}
+        async with self._session.get(url, headers=headers) as resp:
+            if resp.status == 404:
+                return None
+            if resp.status != 200:
+                raise _api_error("파일 조회", repo, resp.status)
+            data = bytearray()
+            # read(n)은 n바이트보다 적게 돌려줄 수 있어 끝까지 조각으로 읽되, 한도를 넘으면 멈춘다.
+            async for chunk in resp.content.iter_chunked(64 * 1024):
+                data += chunk
+                if len(data) > max_bytes:
+                    raise GitHubApiError(
+                        f"{repo} {path}: 파일이 {max_bytes // (1024 * 1024)}MB보다 커서 읽지 않았습니다."
+                    )
+            return bytes(data)
 
     async def get_releases(self, repo: str, max_count: int = 10) -> list[dict]:
         """최근 릴리즈(최대 max_count개, 초안 제외)를 돌려줍니다.

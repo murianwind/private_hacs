@@ -1,6 +1,7 @@
 """Service handlers for Private HACS."""
 from __future__ import annotations
 
+import base64
 import functools
 import logging
 
@@ -16,6 +17,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from .const import (
     CONF_REPOS,
     DOMAIN,
+    README_IMAGE_MAX_BYTES,
     REPO_TYPE_INTEGRATION,
     REPO_TYPE_PLUGIN,
     REPO_TYPES,
@@ -25,7 +27,9 @@ from .helpers import (
     hold_mutation_lock,
     is_valid_component_id,
     normalize_repo_config,
+    readme_image_type,
     valid_component_id,
+    valid_readme_image_path,
     valid_ref,
     valid_repo,
 )
@@ -43,6 +47,7 @@ _CHANGE_BRANCH = "change_branch"
 _GET_REPO_INFO = "get_repo_info"
 _GET_README    = "get_readme"
 _GET_RELEASES  = "get_releases"
+_GET_README_IMAGE = "get_readme_image"
 
 # 저장된 branch를 식별자로 받는 서비스용. 이전 cv.string이 하던 문자열 변환(YAML의
 # 따옴표 없는 숫자 등)을 유지하고, 그 위에 git 참조명 검증을 더한다.
@@ -106,6 +111,13 @@ _SCHEMA_GET_README    = vol.Schema(
         vol.Optional("branch"): valid_ref,
     }
 )
+_SCHEMA_GET_README_IMAGE = vol.Schema(
+    {
+        vol.Required("repo"): valid_repo,
+        vol.Optional("branch"): valid_ref,
+        vol.Required("path"): valid_readme_image_path,
+    }
+)
 _SCHEMA_GET_RELEASES = vol.Schema(
     {
         vol.Required("component_id"): valid_component_id,
@@ -150,6 +162,11 @@ def async_register_services(hass: HomeAssistant) -> None:
     async def handle_get_readme(call: ServiceCall) -> ServiceResponse:
         return await _do_get_readme(hass, call.data["repo"], call.data.get("branch"))
 
+    async def handle_get_readme_image(call: ServiceCall) -> ServiceResponse:
+        return await _do_get_readme_image(
+            hass, call.data["repo"], call.data.get("branch"), call.data["path"]
+        )
+
     async def handle_get_releases(call: ServiceCall) -> ServiceResponse:
         return await _do_get_releases(hass, call.data["component_id"], call.data["branch"])
 
@@ -175,6 +192,8 @@ def async_register_services(hass: HomeAssistant) -> None:
                    supports_response=SupportsResponse.ONLY)
     _register_once(hass, _GET_README,    handle_get_readme,    _SCHEMA_GET_README,
                    supports_response=SupportsResponse.ONLY)
+    _register_once(hass, _GET_README_IMAGE, handle_get_readme_image, _SCHEMA_GET_README_IMAGE,
+                   supports_response=SupportsResponse.ONLY)
     _register_once(hass, _GET_RELEASES,  handle_get_releases,  _SCHEMA_GET_RELEASES,
                    supports_response=SupportsResponse.ONLY)
 
@@ -196,7 +215,7 @@ def async_unregister_services(hass: HomeAssistant) -> None:
     for svc in (
         _INSTALL, _UNINSTALL, _REFRESH, _ADD_REPO, _REMOVE_REPO,
         _TOGGLE_BRANCH, _SET_UPDATE_MODE, _CHANGE_BRANCH,
-        _GET_REPO_INFO, _GET_README, _GET_RELEASES,
+        _GET_REPO_INFO, _GET_README, _GET_README_IMAGE, _GET_RELEASES,
     ):
         if hass.services.has_service(DOMAIN, svc):
             hass.services.async_remove(DOMAIN, svc)
@@ -979,10 +998,33 @@ async def _do_get_readme(hass: HomeAssistant, repo: str, branch: str | None) -> 
     ed = _require_entry_data(hass)
     github = ed["github"]
     try:
-        content = await github.get_readme(repo, branch)
+        readme = await github.get_readme(repo, branch)
     except Exception as exc:
         raise HomeAssistantError(f"README 조회 실패: {exc}") from exc
-    return {"content": content or "README 내용을 찾을 수 없습니다."}
+    if not readme or not readme["content"]:
+        return {"content": "해당 저장소에 작성된 README가 없습니다.", "path": ""}
+    # path: README가 docs/·.github/에 있을 수 있어 패널이 그 폴더 기준으로 상대 경로를 푼다.
+    return {"content": readme["content"], "path": readme["path"]}
+
+
+async def _do_get_readme_image(
+    hass: HomeAssistant, repo: str, branch: str | None, path: str
+) -> ServiceResponse:
+    """README의 저장소 안 그림을 data URI로 돌려준다.
+
+    비공개 저장소의 그림은 브라우저가 GitHub 로그인 없이 받을 수 없으므로, 저장된 토큰으로
+    받아 패널에 넘긴다. 경로는 스키마가 그림 확장자와 저장소 안쪽으로 제한한다.
+    """
+    ed = _require_entry_data(hass)
+    github = ed["github"]
+    try:
+        data = await github.get_file_bytes(repo, path, branch, README_IMAGE_MAX_BYTES)
+    except Exception as exc:
+        raise HomeAssistantError(f"README 그림 조회 실패: {exc}") from exc
+    if data is None:
+        raise HomeAssistantError(f"README 그림을 찾을 수 없습니다: {path}")
+    encoded = base64.b64encode(data).decode("ascii")
+    return {"data_uri": f"data:{readme_image_type(path)};base64,{encoded}"}
 
 
 async def _do_get_releases(

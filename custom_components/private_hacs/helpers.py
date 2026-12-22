@@ -95,6 +95,37 @@ def is_safe_asset_name(name: Any) -> bool:
     return not any(c in name for c in ("/", "\\", "\x00")) and name not in (".", "..")
 
 
+# README에 보여 줄 수 있는 그림 파일 형식 (확장자 → MIME 형식)
+_README_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+}
+
+
+def readme_image_type(path: Any) -> str | None:
+    """저장소 루트 기준 그림 경로면 MIME 형식을, 아니면 None을 돌려준다.
+
+    절대 경로, 상위 참조('..'), 빈 구간, 역슬래시, 널 문자는 거부한다.
+    """
+    if not isinstance(path, str) or not path or "\\" in path or "\x00" in path:
+        return None
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return None
+    dot = path.rfind(".")
+    return _README_IMAGE_TYPES.get(path[dot:].lower()) if dot > path.rfind("/") else None
+
+
+def valid_readme_image_path(value: Any) -> str:
+    """서비스 스키마용 검증기 (README 그림 경로)."""
+    if readme_image_type(value) is None:
+        raise vol.Invalid(f"README 그림 경로가 아닙니다: {value!r}")
+    return value
+
+
 def component_path(hass: Any, *parts: str) -> str:
     """hass.config.path(*parts)를 반환하되 마지막 요소(component_id)를 먼저 검증한다.
 

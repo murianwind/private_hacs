@@ -27,6 +27,7 @@ CASES = [
     ("change_branch", {"component_id": "my_comp", "branch": "main", "new_branch": "dev"}, False, "_do_change_branch"),
     ("get_repo_info", {"repo": "owner/repo"}, True, "_do_get_repo_info"),
     ("get_readme", {"repo": "owner/repo"}, True, "_do_get_readme"),
+    ("get_readme_image", {"repo": "owner/repo", "path": "docs/a.png"}, True, "_do_get_readme_image"),
     ("get_releases", {"component_id": "my_comp", "branch": "main"}, True, "_do_get_releases"),
 ]
 

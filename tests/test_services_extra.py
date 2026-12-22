@@ -247,7 +247,7 @@ class TestDoGetReadme:
         repos = [make_repo_item(branch="main")]
         store = make_store()
         github = AsyncMock()
-        github.get_readme = AsyncMock(return_value="# Private HACS\n테스트 README")
+        github.get_readme = AsyncMock(return_value={"content": "# Private HACS\n테스트 README", "path": "README.md"})
 
         coord = MagicMock()
         coord.repos = list(repos)
@@ -266,7 +266,7 @@ class TestDoGetReadme:
         """
         Given: README 없는 저장소 (get_readme → None)
         When:  _do_get_readme 호출
-        Then:  content="README 내용을 찾을 수 없습니다." 반환
+        Then:  content="해당 저장소에 작성된 README가 없습니다." 반환
         """
         repos = [make_repo_item(branch="main")]
         store = make_store()
@@ -281,7 +281,7 @@ class TestDoGetReadme:
 
         result = await _do_get_readme(hass, "Murianwind/private_hacs", "main")
 
-        assert result["content"] == "README 내용을 찾을 수 없습니다."
+        assert result["content"] == "해당 저장소에 작성된 README가 없습니다."
 
     @pytest.mark.asyncio
     async def test_given_github_raises__when_get_readme__then_raises_error_instead_of_content(self):
@@ -639,7 +639,7 @@ class TestRegisterServices:
         """
         Given: 서비스 미등록 상태
         When:  async_register_services 호출
-        Then:  11개 서비스 모두 hass.services.async_register 호출
+        Then:  12개 서비스 모두 hass.services.async_register 호출
         """
         from custom_components.private_hacs.services import async_register_services
 
@@ -649,7 +649,7 @@ class TestRegisterServices:
 
         async_register_services(hass)
 
-        assert hass.services.async_register.call_count == 11
+        assert hass.services.async_register.call_count == 12
 
     def test_given_services_already_registered__when_register__then_skipped(self):
         """
@@ -671,7 +671,7 @@ class TestRegisterServices:
         """
         Given: 서비스 등록됨
         When:  async_unregister_services 호출
-        Then:  11개 서비스 모두 async_remove 호출
+        Then:  12개 서비스 모두 async_remove 호출
         """
         from custom_components.private_hacs.services import async_unregister_services
 
@@ -681,7 +681,7 @@ class TestRegisterServices:
 
         async_unregister_services(hass)
 
-        assert hass.services.async_remove.call_count == 11
+        assert hass.services.async_remove.call_count == 12
 
     def test_given_services_not_registered__when_unregister__then_skipped(self):
         """

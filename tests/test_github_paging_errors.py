@@ -259,7 +259,7 @@ class TestReadmeService:
         from custom_components.private_hacs import services
 
         github = MagicMock()
-        github.get_readme = AsyncMock(return_value="# x")
+        github.get_readme = AsyncMock(return_value={"content": "# x", "path": "README.md"})
         with patch.object(services, "_require_entry_data", return_value={"github": github}):
             services.async_register_services(hass)
             await hass.services.async_call("private_hacs", "get_readme", {"repo": "owner/repo"},

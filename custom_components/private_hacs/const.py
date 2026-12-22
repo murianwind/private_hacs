@@ -33,3 +33,6 @@ DEFAULT_SCAN_INTERVAL_HOURS = 6
 PANEL_URL = "private-hacs"
 PANEL_TITLE = "Private Marketplace"
 PANEL_ICON = "mdi:shield-lock"
+
+# README 그림 (비공개 저장소의 그림은 브라우저가 직접 받을 수 없어 HA가 토큰으로 받아 준다)
+README_IMAGE_MAX_BYTES = 5 * 1024 * 1024
