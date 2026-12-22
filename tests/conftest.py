@@ -80,7 +80,11 @@ def make_store(installed: dict | None = None):
     def _installed_version(component_id, branch):
         return installed.get((component_id, branch), {}).get("installed_version")
 
+    def _get_component(component_id):
+        return {b: dict(v) for (c, b), v in installed.items() if c == component_id}
+
     store.get_branch = MagicMock(side_effect=_get_branch)
+    store.get_component = MagicMock(side_effect=_get_component)
     store.installed_version = MagicMock(side_effect=_installed_version)
     store.async_set_branch = AsyncMock()
     store.async_remove_branch = AsyncMock()

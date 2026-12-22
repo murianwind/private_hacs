@@ -472,13 +472,9 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
         if not active:
             return None, "none"
 
-        # custom_components/{component_id}/는 브랜치와 관계없이 하나다. 같은
-        # component_id에 브랜치가 여럿 등록됐거나, Private HACS가 다른 브랜치를
-        # 설치했거나 추적 브랜치를 바꿔 store에 감지 금지 표시가 있으면, 디스크
-        # 파일이 이 브랜치 것인지 알 수 없으므로 자동 감지하지 않는다.
-        if self._registered_branch_count(component_id) > 1 or self.store.get_branch(
-            component_id, branch
-        ).get(SKIP_MANIFEST_DETECT):
+        # custom_components/{component_id}/는 브랜치와 관계없이 하나다. 디스크
+        # 파일이 이 브랜치 것인지 알 수 없으면 자동 감지하지 않는다.
+        if not self._can_detect_from_disk(component_id, branch):
             return None, "none"
 
         # 프론트엔드 카드(plugin)는 manifest.json이 없다 — 설치 시 store에
@@ -494,9 +490,26 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
 
         return None, "none"
 
-    def _registered_branch_count(self, component_id: str) -> int:
-        """같은 component_id로 등록된 브랜치 수."""
-        return sum(1 for r in self.repos if r.get("component_id") == component_id)
+    def _can_detect_from_disk(self, component_id: str, branch: str) -> bool:
+        """디스크의 manifest 버전을 이 브랜치의 설치 버전으로 볼 수 있는지.
+
+        다음이면 디스크 파일이 이 브랜치 것인지 알 수 없어 감지하지 않는다.
+        - 같은 component_id로 브랜치가 여럿 등록됨
+        - 이 브랜치에 감지 금지 표시가 있음 (다른 브랜치를 설치했거나 추적 브랜치를 바꿈)
+        - 다른 브랜치(등록 해제한 브랜치 포함)에 Private HACS 설치 기록이나 감지 금지
+          표시가 남아 있음 (그 브랜치 파일이 디스크에 있을 수 있음)
+        브랜치가 하나뿐이고 Private HACS 설치 기록이 없을 때(HACS 등 다른 도구로 설치한
+        파일)만 감지한다. 설치 파일을 지우면(uninstall) 기록도 함께 지워진다.
+        """
+        if sum(1 for r in self.repos if r.get("component_id") == component_id) > 1:
+            return False
+        for other, record in self.store.get_component(component_id).items():
+            if other == branch:
+                if record.get(SKIP_MANIFEST_DETECT):
+                    return False
+            elif record.get("installed_version") or SKIP_MANIFEST_DETECT in record:
+                return False
+        return True
 
     def _read_manifest_version_sync(self, component_id: str) -> str | None:
         try:

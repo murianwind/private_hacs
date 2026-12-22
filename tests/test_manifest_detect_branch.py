@@ -64,6 +64,41 @@ class TestManifestDetectDecision:
         assert data[make_entry_key(_CID, "main")]["installed_version"] is None
         assert not any("installed_version" in c.args[2] for c in store.async_set_branch.await_args_list)
 
+    async def test_given_installed_branch_unregistered__when_remaining_branch_polled__then_manifest_not_adopted(self, hass):
+        """
+        Given: main만 등록해 설치한 뒤 dev를 추가하고 main을 등록 해제함
+               (dev가 자동 활성화되어 등록 브랜치는 하나, store에는 main 설치 기록이 남음)
+        When:  폴링한다
+        Then:  디스크(main 파일) 버전을 dev의 설치 버전으로 채택하지도 저장하지도 않는다
+        """
+        store = make_store({(_CID, "main"): {"installed_version": "1.0.0", "installed_commit_sha": None}})
+        _coord, data = await _poll(hass, _repos("dev", active="dev"), store)
+
+        assert data[make_entry_key(_CID, "dev")]["installed_version"] is None
+        assert not any("installed_version" in c.args[2] for c in store.async_set_branch.await_args_list)
+
+    async def test_given_changed_branch_unregistered__when_new_branch_polled__then_manifest_not_adopted(self, hass):
+        """
+        Given: main→dev로 추적 브랜치를 바꾼 뒤(dev에 감지 금지 표시) dev를 해제하고 test를 새로 등록함
+        When:  test를 폴링한다
+        Then:  디스크(main 파일) 버전을 test의 설치 버전으로 채택하지 않는다
+        """
+        store = make_store({(_CID, "dev"): {"skip_manifest_detect": True}})
+        _coord, data = await _poll(hass, _repos("test", active="test"), store)
+
+        assert data[make_entry_key(_CID, "test")]["installed_version"] is None
+
+    async def test_given_other_branch_only_has_release_cache__when_polled__then_manifest_adopted(self, hass):
+        """
+        Given: 해제한 다른 브랜치의 기록에 릴리즈 유무 캐시만 있음 (설치 기록·감지 금지 표시 없음)
+        When:  하나 남은 브랜치를 폴링한다
+        Then:  Private HACS가 설치한 적이 없으므로 지금처럼 디스크 버전을 채택한다
+        """
+        store = make_store({(_CID, "old"): {"has_release_or_tag": True}})
+        _coord, data = await _poll(hass, _repos("main"), store)
+
+        assert data[make_entry_key(_CID, "main")]["installed_version"] == "1.0.0"
+
     async def test_given_single_branch_without_record__when_polled__then_manifest_adopted(self, hass):
         """
         Given: 브랜치가 하나뿐이고 Private HACS 설치 기록이 없음 (다른 도구로 설치된 파일)

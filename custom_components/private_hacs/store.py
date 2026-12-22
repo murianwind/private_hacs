@@ -67,6 +67,10 @@ class RepositoryStore:
     def get_branch(self, component_id: str, branch: str) -> dict:
         return self._data.get(component_id, {}).get(branch, {})
 
+    def get_component(self, component_id: str) -> dict[str, dict]:
+        """component_id의 브랜치별 기록 전체(복사본). 등록 해제한 브랜치의 기록도 포함한다."""
+        return {b: dict(v) for b, v in self._data.get(component_id, {}).items()}
+
     async def async_set_branch(
         self, component_id: str, branch: str, data: dict
     ) -> None:
