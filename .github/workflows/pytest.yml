@@ -78,7 +78,9 @@ jobs:
           echo "<summary>📁 테스트 파일별 결과</summary>" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-          for f in test_github test_github_extra test_coordinator test_services test_services_extra test_store test_helpers_and_store_extra test_update; do
+          # 테스트 파일 목록은 tests/test_*.py에서 만든다 (새 파일도 자동으로 요약에 포함).
+          for path in tests/test_*.py; do
+            f=$(basename "$path" .py)
             PASS=$(grep -E "::.*PASSED|PASSED.*::" pytest-coverage.txt 2>/dev/null | grep "tests/${f}.py" | wc -l | tr -d ' ')
             FAIL=$(grep -E "::.*FAILED|FAILED.*::|^FAILED tests/${f}" pytest-coverage.txt 2>/dev/null | grep "tests/${f}.py" | wc -l | tr -d ' ')
             ERR=$( grep -E "::.*ERROR|ERROR.*::"   pytest-coverage.txt 2>/dev/null | grep "tests/${f}.py" | wc -l | tr -d ' ')

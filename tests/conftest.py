@@ -176,3 +176,15 @@ def make_hass_for_services(repos, store, github, coordinator=None, coord_data=No
     hass.config_entries.async_update_entry = MagicMock(side_effect=_update_entry)
 
     return hass, entry, entry_data, coord
+
+
+@pytest.fixture
+def ha_deps_loaded(hass):
+    """manifest의 dependencies(http·frontend·panel_custom)를 이미 불러온 것으로 표시한다.
+
+    실제 설정 흐름(config flow)을 거치는 테스트는 HA가 통합의 의존성부터 불러오는데,
+    frontend는 테스트 환경에 없는 프런트엔드 패키지가 필요하다. 실제 HA에는 늘 불러와져
+    있으므로 테스트에서는 불러온 것으로 표시만 한다.
+    """
+    hass.config.components.update({"http", "frontend", "panel_custom"})
+    return hass

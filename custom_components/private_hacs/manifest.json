@@ -2,9 +2,16 @@
   "domain": "private_hacs",
   "name": "Private HACS",
   "version": "3.0.6",
-  "documentation": "https://github.com/Murianwind/private-hacs",
-  "issue_tracker": "https://github.com/Murianwind/private-hacs/issues",
-  "dependencies": [],
+  "documentation": "https://github.com/Murianwind/private_hacs",
+  "issue_tracker": "https://github.com/Murianwind/private_hacs/issues",
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom"
+  ],
+  "after_dependencies": [
+    "lovelace"
+  ],
   "codeowners": [
     "@Murianwind"
   ],

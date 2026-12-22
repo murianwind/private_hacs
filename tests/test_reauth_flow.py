@@ -23,6 +23,10 @@ FLOW_MODULE = "custom_components.private_hacs.config_flow"
 REPOS = [{"repo": "o/r", "component_id": "c", "branch": "main", "name": "C", "active": True}]
 
 
+# manifest 의존성(frontend 등)을 불러온 것으로 표시 (conftest.ha_deps_loaded 참고)
+pytestmark = pytest.mark.usefixtures("ha_deps_loaded")
+
+
 @pytest.fixture
 def setup_entry():
     """entry 로드/다시 로드는 실제 GitHub 호출 없이 성공한 것으로 둔다."""
