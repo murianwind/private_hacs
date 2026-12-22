@@ -1,7 +1,6 @@
 """Service handlers for Private HACS."""
 from __future__ import annotations
 
-import asyncio
 import functools
 import logging
 
@@ -21,8 +20,9 @@ from .const import (
     REPO_TYPE_PLUGIN,
     REPO_TYPES,
 )
-from .coordinator import make_entry_key
+from .coordinator import SKIP_MANIFEST_DETECT, make_entry_key
 from .helpers import (
+    hold_mutation_lock,
     is_valid_component_id,
     normalize_repo_config,
     valid_component_id,
@@ -291,33 +291,16 @@ def _require_entry_data(hass: HomeAssistant) -> dict:
 # 변경 작업 직렬화
 # ------------------------------------------------------------------
 
-# hass.data[DOMAIN]은 entry_id → entry_data 구조이므로 락은 별도 키에 둔다.
-_MUTATION_LOCK_KEY = f"{DOMAIN}_mutation_lock"
-
-
-def _mutation_lock(hass: HomeAssistant) -> asyncio.Lock:
-    """설치·삭제·저장소 변경 작업이 함께 쓰는 락을 돌려줍니다.
-
-    이 작업들은 await 사이에 entry.data, store, 설치 디렉터리를 읽고 쓰므로
-    한 번에 하나씩만 실행해야 한다. 서비스 호출과 update 엔티티의 설치가
-    같은 락을 쓰도록 hass 단위로 하나만 만든다. 통합을 다시 불러오는 동안
-    실행 중인 작업이 있을 수 있으므로 언로드 때 지우지 않는다.
-    """
-    lock = hass.data.get(_MUTATION_LOCK_KEY)
-    if lock is None:
-        lock = hass.data[_MUTATION_LOCK_KEY] = asyncio.Lock()
-    return lock
-
-
 def _serialized(func):
-    """변경 작업을 _mutation_lock 안에서 실행합니다.
+    """변경 작업을 변경 작업 락(helpers.hold_mutation_lock) 안에서 실행합니다.
 
-    락은 재진입되지 않으므로 이 데코레이터를 붙인 함수끼리는 서로 호출하지 않는다.
+    락을 잡은 작업 안에서 coordinator.async_refresh()를 불러도 교착하지 않지만,
+    이 데코레이터를 붙인 함수끼리는 서로 호출하지 않는다.
     """
 
     @functools.wraps(func)
     async def wrapper(hass: HomeAssistant, *args, **kwargs):
-        async with _mutation_lock(hass):
+        async with hold_mutation_lock(hass):
             return await func(hass, *args, **kwargs)
 
     return wrapper
@@ -529,20 +512,22 @@ async def _do_install(
                 "패널이 깨졌다면 HA를 재시작해주세요.", err
             )
 
-    store_data: dict = {"installed_version": install_version}
-    if ref:
-        # 특정 태그/ref 지정 설치 — commit_sha 초기화
-        store_data["installed_commit_sha"] = None
-    else:
-        # latest의 commit_sha 사용 (branch 타입일 때만 값이 있음)
-        sha = latest.get("commit_sha")
-        if sha:
-            store_data["installed_commit_sha"] = sha
+    # installed_commit_sha는 항상 이번 설치 기준으로 쓴다. 특정 태그/ref 지정 설치나
+    # 릴리즈·태그 설치는 commit_sha가 없으므로 None으로 지워, 커밋 모드에서 전환한
+    # 저장소에 이전 SHA가 남아 함께 표시되지 않게 한다. 디스크 파일이 이제 이 브랜치
+    # 것이므로 디스크 감지 금지 표시도 지운다.
+    store_data: dict = {
+        "installed_version": install_version,
+        "installed_commit_sha": None if ref else latest.get("commit_sha"),
+        SKIP_MANIFEST_DETECT: False,
+    }
     await store.async_set_branch(component_id, branch, store_data)
 
     # 같은 component_id의 다른 브랜치 설치 기록 초기화
     # custom_components/{component_id}/ 는 하나뿐이므로
-    # 다른 브랜치의 installed_version/sha를 남겨두면 UI에서 모두 설치됨으로 표시됨
+    # 다른 브랜치의 installed_version/sha를 남겨두면 UI에서 모두 설치됨으로 표시됨.
+    # 그 브랜치를 나중에 활성화했을 때 이 브랜치 파일의 manifest 버전을 그 브랜치의
+    # 설치 버전으로 감지하지 않도록 감지 금지 표시를 남긴다.
     for other_branch in [
         r.get("branch", "main")
         for r in coordinator.repos
@@ -550,7 +535,7 @@ async def _do_install(
     ]:
         await store.async_set_branch(
             component_id, other_branch,
-            {"installed_version": None, "installed_commit_sha": None}
+            {"installed_version": None, "installed_commit_sha": None, SKIP_MANIFEST_DETECT: True},
         )
 
     # async_request_refresh()는 디바운서(기본 10초)를 거치므로 직전 갱신과
@@ -753,6 +738,11 @@ async def _do_remove_repo(hass: HomeAssistant, component_id: str, branch: str) -
     if entity_id:
         ent_reg.async_remove(entity_id)
 
+    # 비활성 상태에서 계산한 값(has_update=False, manifest 감지 생략)이 남아 있으므로,
+    # 자동 활성화한 브랜치는 toggle_branch처럼 즉시 다시 계산한다.
+    if ed and auto_activate_branch:
+        await ed["coordinator"].async_refresh()
+
     _LOGGER.info("Repo unregistered (store kept): %s@%s", component_id, branch)
 
 
@@ -909,6 +899,9 @@ async def _do_change_branch(
         store = ed["store"]
         await store.async_remove_branch(component_id, branch)
         await store.async_remove_branch(component_id, new_branch)
+        # 디스크에는 아직 이전 브랜치 파일이 있으므로, 새 브랜치로 다시 설치하기 전까지
+        # 그 manifest 버전을 새 브랜치의 설치 버전으로 감지하지 않게 한다.
+        await store.async_set_branch(component_id, new_branch, {SKIP_MANIFEST_DETECT: True})
 
         coordinator = ed["coordinator"]
         _drop_coordinator_data(coordinator, old_entry_key)

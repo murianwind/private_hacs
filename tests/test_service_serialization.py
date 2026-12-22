@@ -16,6 +16,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock
 
 from custom_components.private_hacs import services
+from custom_components.private_hacs.helpers import mutation_lock
 from custom_components.private_hacs.const import CONF_REPOS
 from custom_components.private_hacs.coordinator import make_entry_key
 from custom_components.private_hacs.update import PrivateHacsUpdateEntity
@@ -185,7 +186,7 @@ async def test_given_running_install_cancelled__when_another_install_waits__then
     await second
 
     assert calls == 2
-    assert not services._mutation_lock(hass).locked()
+    assert not mutation_lock(hass).locked()
 
 
 @pytest.mark.asyncio
@@ -237,7 +238,7 @@ async def test_given_change_running__when_update_entity_installs__then_it_waits(
     entity._component_id = _COMPONENT
     entity._branch = "main"
     entity._context = None  # 사용자 정보 없는 호출(자동화) — 관리자 확인 대상 아님
-    lock = services._mutation_lock(hass)
+    lock = mutation_lock(hass)
 
     await lock.acquire()
     task = asyncio.ensure_future(PrivateHacsUpdateEntity.async_install(entity, None, False))
@@ -289,7 +290,7 @@ async def test_given_another_change_running__when_mutating_service_called__then_
     Then:  앞선 작업이 끝날 때까지 시작하지 않고 기다림
     """
     hass, _ = _make_setup()
-    lock = services._mutation_lock(hass)
+    lock = mutation_lock(hass)
 
     await lock.acquire()
     task = asyncio.ensure_future(call(hass))
@@ -313,7 +314,7 @@ async def test_given_change_running__when_read_only_service_called__then_it_is_n
     hass, github = _make_setup()
     github.get_readme = AsyncMock(return_value="# README")
     github.get_releases = AsyncMock(return_value=[])
-    lock = services._mutation_lock(hass)
+    lock = mutation_lock(hass)
 
     await lock.acquire()
     try:
@@ -332,4 +333,4 @@ def test_given_same_hass__when_lock_requested_twice__then_same_lock_is_shared():
     Then:  같은 락을 돌려받아 두 경로가 함께 직렬화됨
     """
     hass, _ = _make_setup()
-    assert services._mutation_lock(hass) is services._mutation_lock(hass)
+    assert mutation_lock(hass) is mutation_lock(hass)
