@@ -65,6 +65,30 @@ add_repo:
       example: "main"
       selector:
         text:
+    update_mode:
+      name: "업데이트 방식"
+      description: "release는 릴리즈·태그 기준, commit은 브랜치 커밋 기준으로 업데이트를 확인합니다. 대시보드(plugin)는 release만 지원합니다."
+      required: false
+      default: "release"
+      selector:
+        select:
+          options:
+            - label: "릴리즈"
+              value: "release"
+            - label: "커밋 추적"
+              value: "commit"
+    repo_type:
+      name: "유형"
+      description: "integration은 통합구성요소(custom_components), plugin은 Lovelace 대시보드 카드입니다."
+      required: false
+      default: "integration"
+      selector:
+        select:
+          options:
+            - label: "통합구성요소"
+              value: "integration"
+            - label: "대시보드"
+              value: "plugin"
 
 remove_repo:
   name: "저장소 등록 해제"

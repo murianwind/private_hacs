@@ -21,6 +21,10 @@ from custom_components.private_hacs.github import GitHubApiError, GitHubClient
 FLOW_MODULE = "custom_components.private_hacs.config_flow"
 
 
+# manifest 의존성(frontend 등)을 불러온 것으로 표시 (conftest.ha_deps_loaded 참고)
+pytestmark = pytest.mark.usefixtures("ha_deps_loaded")
+
+
 @pytest.fixture
 def setup_entry():
     """entry 로드는 실제 GitHub 호출 없이 성공한 것으로 둔다."""

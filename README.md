@@ -221,9 +221,11 @@ data:
 
 저장소 등록 시 브랜치별로 자동 생성:
 ```
-update.private_hacs_my_integration_main
-update.private_hacs_my_integration_dev
+update.my_integration_main_update
+update.my_integration_dev_update
 ```
+
+엔티티 ID는 `update.<component_id_브랜치>_update` 형식이며, 브랜치 이름의 `/`, `.`, `-`, 대문자는 HA 규칙에 따라 `_`와 소문자로 바뀝니다. (예: `feature/x` 브랜치 → `update.my_integration_feature_x_update`)
 
 HA 기본 **Updates** 대시보드에서도 확인 및 업데이트 가능.
 
