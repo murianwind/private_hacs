@@ -1,6 +1,6 @@
 {
   "domain": "private_hacs",
-  "name": "Private HACS",
+  "name": "Private Marketplace",
   "version": "3.0.6",
   "documentation": "https://github.com/Murianwind/private_hacs",
   "issue_tracker": "https://github.com/Murianwind/private_hacs/issues",

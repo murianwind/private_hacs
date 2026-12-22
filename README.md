@@ -1,4 +1,6 @@
-# Private HACS
+# Private Marketplace
+
+> 예전 이름은 Private HACS입니다. 화면에 보이는 이름만 바뀌었고, 통합 도메인(`private_hacs`)·서비스 이름·엔티티 ID·저장소 주소는 그대로라 다시 설정할 필요가 없습니다. 이미 추가해 둔 경우 통합 화면의 항목 제목은 예전 이름으로 남을 수 있으며, 그 화면에서 바꿀 수 있습니다. (기기 이름은 HA를 다시 시작하면 새 이름으로 바뀝니다)
 
 [![Pytest](https://github.com/Murianwind/private_hacs/actions/workflows/pytest.yml/badge.svg)](https://github.com/Murianwind/private_hacs/actions/workflows/pytest.yml)
 [![codecov](https://codecov.io/gh/Murianwind/private_hacs/graph/badge.svg)](https://codecov.io/gh/Murianwind/private_hacs)
@@ -32,7 +34,7 @@ HACS에 등록할 수 없는 **비공개(Private) 저장소**를 설치·업데�
 1. HACS → 우측 상단 ⋮ → **Custom repositories**
 2. **URL**: `https://github.com/Murianwind/private_hacs`
 3. **Category**: `Integration`
-4. **ADD** 클릭 → 목록에서 Private HACS 찾아 **Download**
+4. **ADD** 클릭 → 목록에서 Private Marketplace 찾아 **Download**
 5. Home Assistant 재시작
 
 ### 방법 2: 수동 설치
@@ -77,7 +79,7 @@ GitHub → Settings → Developer settings → **Personal access tokens** → **
 
 ### 1. Integration 추가
 
-**Settings → Devices & Services → Add Integration** → `Private HACS` 검색
+**Settings → Devices & Services → Add Integration** → `Private Marketplace` 검색
 
 ### 2. 토큰 입력
 
@@ -86,14 +88,14 @@ GitHub → Settings → Developer settings → **Personal access tokens** → **
 > 토큰은 암호화되지 않고 HA 설정 폴더(`.storage/core.config_entries`)에 그대로 저장되며, HA 백업에도 포함됩니다.  
 > 그래서 필요한 저장소만 고르고 **Contents: Read-only** 권한만 준 Fine-grained token을 권장합니다.
 
-토큰을 바꾸거나 지우려면 **Settings → Devices & Services → Private HACS → 구성(⚙)** 에서 합니다.
+토큰을 바꾸거나 지우려면 **Settings → Devices & Services → Private Marketplace → 구성(⚙)** 에서 합니다.
 - 새 토큰을 입력하면 그 토큰으로 바뀝니다.
 - 빈칸으로 저장하면 지금 토큰을 그대로 씁니다. (저장된 토큰은 화면에 다시 보여 주지 않습니다)
 - 토큰을 지우려면 **토큰 삭제**를 선택하고 저장합니다.
 
 ### 3. 저장소 추가 (패널에서)
 
-설치 완료 후 좌측 사이드바에 **Private HACS** 패널이 생깁니다.
+설치 완료 후 좌측 사이드바에 **Private Marketplace** 패널이 생깁니다.
 
 1. **＋ 저장소 추가** 클릭
 2. GitHub URL 또는 `owner/repo-name` 입력
@@ -125,13 +127,13 @@ Release/Tag가 없는 저장소도 코드 변경(commit)이 있으면 업데이�
 
 하나의 저장소에 여러 브랜치를 등록하여 상황에 따라 전환할 수 있습니다.
 
-### HACS + Private HACS 조합
+### HACS + Private Marketplace 조합
 
-HACS에서는 공개 저장소의 안정 릴리즈를 유지하면서, Private HACS에 개발 브랜치를 등록해 테스트할 수 있습니다.
+HACS에서는 공개 저장소의 안정 릴리즈를 유지하면서, Private Marketplace에 개발 브랜치를 등록해 테스트할 수 있습니다.
 
 ```
 HACS:         my_integration  v2.0.0  (공개 저장소 릴리즈)
-Private HACS: my_integration  dev 브랜치  (비공개 저장소 커밋 추적)
+Private Marketplace: my_integration  dev 브랜치  (비공개 저장소 커밋 추적)
 ```
 
 ### 브랜치 전환 동작
@@ -164,7 +166,7 @@ Private HACS: my_integration  dev 브랜치  (비공개 저장소 커밋 추적)
 
 자동화나 스크립트에서 직접 호출할 수 있습니다.
 
-> 모든 Private HACS 서비스는 관리자만 실행할 수 있습니다. 관리자가 아닌 HA 사용자가 화면이나 API로 호출하면 권한 오류로 거부됩니다. (사용자 정보 없이 실행되는 자동화에서는 그대로 동작합니다. 관리자가 아닌 사용자가 직접 실행한 스크립트에서 부르면 거부될 수 있습니다)
+> 모든 Private Marketplace 서비스(`private_hacs.*`)는 관리자만 실행할 수 있습니다. 관리자가 아닌 HA 사용자가 화면이나 API로 호출하면 권한 오류로 거부됩니다. (사용자 정보 없이 실행되는 자동화에서는 그대로 동작합니다. 관리자가 아닌 사용자가 직접 실행한 스크립트에서 부르면 거부될 수 있습니다)
 
 ### `private_hacs.install`
 ```yaml

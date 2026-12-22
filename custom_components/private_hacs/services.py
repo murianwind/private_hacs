@@ -232,7 +232,7 @@ def _get_entry_data(hass: HomeAssistant, entry: ConfigEntry | None = None) -> di
 def _require_entry(hass: HomeAssistant) -> ConfigEntry:
     entry = _get_entry(hass)
     if entry is None:
-        raise HomeAssistantError("Private HACS config entry를 찾을 수 없습니다.")
+        raise HomeAssistantError("Private Marketplace 설정을 찾을 수 없습니다.")
     return entry
 
 
@@ -284,7 +284,7 @@ def _patch_coordinator_data(coordinator, patches: dict[str, dict]) -> None:
 def _require_entry_data(hass: HomeAssistant) -> dict:
     ed = _get_entry_data(hass)
     if ed is None:
-        raise HomeAssistantError("Private HACS가 로드되지 않았습니다.")
+        raise HomeAssistantError("Private Marketplace가 로드되지 않았습니다.")
     return ed
 
 
