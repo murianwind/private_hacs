@@ -9,6 +9,8 @@ STORAGE_VERSION = 1
 # Config entry keys
 CONF_GITHUB_TOKEN = "github_token"
 CONF_REPOS = "repositories"
+# 옵션 폼의 "토큰 삭제" 선택지 (토큰 칸이 빈칸이면 기존 토큰을 유지하므로 따로 둔다)
+CONF_REMOVE_TOKEN = "remove_token"
 
 # Per-repo keys
 CONF_REPO = "repo"               # "owner/repo-name"

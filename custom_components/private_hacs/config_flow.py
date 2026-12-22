@@ -11,8 +11,14 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    BooleanSelector,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
-from .const import CONF_GITHUB_TOKEN, CONF_REPOS, DOMAIN
+from .const import CONF_GITHUB_TOKEN, CONF_REMOVE_TOKEN, CONF_REPOS, DOMAIN
 from .github import GitHubApiError, GitHubClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -118,19 +124,30 @@ class PrivateHacsOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.FlowResult:
+        """GitHub 토큰을 바꾸거나 지웁니다.
+
+        저장된 토큰은 폼으로 내려보내지 않는다(기본값 빈칸, password 입력). 그래서
+        빈칸으로 저장하면 기존 토큰을 그대로 두고, 토큰을 지우려면 '토큰 삭제'를
+        선택한다. 새 토큰을 입력하면 '토큰 삭제' 선택과 관계없이 새 토큰을 저장한다.
+        """
         errors: dict[str, str] = {}
-        current_token = self._entry.data.get(CONF_GITHUB_TOKEN) or ""
 
         if user_input is not None:
             token = user_input.get(CONF_GITHUB_TOKEN, "").strip()
+            remove = bool(user_input.get(CONF_REMOVE_TOKEN, False))
 
             if token:
                 errors = await _async_validate_token(self.hass, token)
 
             if not errors:
-                new_token = token or None
                 # 폼을 연 뒤 entry가 바뀌었을 수 있으므로 저장 직전 값과 비교한다.
                 old_token = self._entry.data.get(CONF_GITHUB_TOKEN) or None
+                if token:
+                    new_token = token
+                elif remove:
+                    new_token = None
+                else:
+                    new_token = old_token
                 self.hass.config_entries.async_update_entry(
                     self._entry,
                     data={**self._entry.data, CONF_GITHUB_TOKEN: new_token},
@@ -141,10 +158,16 @@ class PrivateHacsOptionsFlow(config_entries.OptionsFlow):
                     self.hass.config_entries.async_schedule_reload(self._entry.entry_id)
                 return self.async_create_entry(title="", data={})
 
+        fields: dict[Any, Any] = {
+            vol.Optional(CONF_GITHUB_TOKEN, default=""): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            ),
+        }
+        if self._entry.data.get(CONF_GITHUB_TOKEN):
+            fields[vol.Optional(CONF_REMOVE_TOKEN, default=False)] = BooleanSelector()
+
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {vol.Optional(CONF_GITHUB_TOKEN, default=current_token): str}
-            ),
+            data_schema=vol.Schema(fields),
             errors=errors,
         )

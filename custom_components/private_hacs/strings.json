@@ -32,9 +32,10 @@
     "step": {
       "init": {
         "title": "GitHub 토큰 변경",
-        "description": "저장소 추가/삭제는 사이드바 패널에서 관리하세요.",
+        "description": "저장소 추가/삭제는 사이드바 패널에서 관리하세요.\n\n- 토큰을 바꾸려면 새 토큰을 입력하세요.\n- 빈칸으로 저장하면 지금 토큰을 그대로 씁니다.\n- 토큰을 지우려면 '토큰 삭제'를 선택하세요 (공개 저장소만 사용할 때).",
         "data": {
-          "github_token": "GitHub Personal Access Token (선택)"
+          "github_token": "새 GitHub Personal Access Token (선택)",
+          "remove_token": "토큰 삭제"
         }
       }
     },

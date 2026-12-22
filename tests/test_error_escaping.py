@@ -147,7 +147,7 @@ CASES = {
     "load_data": {
         "body": _BODY,
         "script": _COMMON
-        + "let repos = []; function renderAll() {}"
+        + "let repos = []; function renderAll() {} function bindPanelActions() {}"
         + f"async function fetchRepos() {{ throw new Error({_P}); }}"
         + _function_source("loadData")
         + "loadData();",

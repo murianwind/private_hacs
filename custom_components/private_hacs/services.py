@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.service import async_register_admin_service
 
 from .const import (
     CONF_REPOS,
@@ -178,9 +179,14 @@ def async_register_services(hass: HomeAssistant) -> None:
 
 
 def _register_once(hass, service, handler, schema, supports_response=SupportsResponse.NONE):
+    """서비스를 관리자 전용으로 한 번만 등록합니다.
+
+    패널이 관리자 전용(require_admin=True)이므로 서비스도 관리자만 호출할 수 있게
+    한다. 사용자 정보가 없는 호출(자동화 등)은 HA가 그대로 허용한다.
+    """
     if not hass.services.has_service(DOMAIN, service):
-        hass.services.async_register(
-            DOMAIN, service, handler,
+        async_register_admin_service(
+            hass, DOMAIN, service, handler,
             schema=schema, supports_response=supports_response,
         )
 
