@@ -113,3 +113,42 @@ async def test_given_user__when_update_entity_install__then_only_admin_or_automa
             with pytest.raises(Unauthorized):
                 await PrivateHacsUpdateEntity.async_install(entity, None, False)
             inner.assert_not_called()
+
+
+async def test_given_non_admin_with_control__when_update_install_service_called__then_not_installed(hass):
+    """
+    Given: update 통합에 등록된 private_hacs 업데이트 엔티티(업데이트 있음)와
+           엔티티 제어 권한은 있지만 관리자가 아닌 사용자(system-users 그룹)
+    When:  HA의 update.install 서비스를 그 사용자 컨텍스트로 호출한다 (HA가 엔티티를 찾는 실제 경로)
+    Then:  거부되고 설치(_do_install)는 실행되지 않는다
+           (이 엔티티는 INSTALL 기능을 내세우지 않아 HA가 먼저 거부하고, async_install의
+           관리자 확인은 그 경로가 바뀌어도 막는 2차 방어다)
+    """
+    from conftest import make_repo_item
+    from homeassistant.components.update import DATA_COMPONENT
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.setup import async_setup_component
+    from pytest_homeassistant.common import MockUser
+    from test_update import _make_entity
+
+    from custom_components.private_hacs.coordinator import make_entry_key
+
+    assert await async_setup_component(hass, "update", {})
+    entity = _make_entity(hass, make_repo_item(component_id="my_comp"), {
+        make_entry_key("my_comp", "main"): {
+            "installed_version": "1.0.0", "has_update": True, "active": True, "is_installed": True,
+            "latest": {"type": "release", "version": "v2.0.0"},
+        },
+    })
+    await hass.data[DATA_COMPONENT].async_add_entities([entity])
+    group = await hass.auth.async_get_group("system-users")
+    user = MockUser(is_owner=False, groups=[group]).add_to_hass(hass)
+    assert not user.is_admin
+
+    with patch("custom_components.private_hacs.services._do_install", AsyncMock()) as inner:
+        with pytest.raises(HomeAssistantError):
+            await hass.services.async_call(
+                "update", "install", {"entity_id": entity.entity_id, "version": "v2.0.0"},
+                blocking=True, context=Context(user_id=user.id),
+            )
+    inner.assert_not_called()
