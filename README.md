@@ -1,6 +1,6 @@
 # Private Marketplace
 
-> 예전 이름은 Private HACS입니다. 화면에 보이는 이름만 바뀌었고, 통합 도메인(`private_hacs`)·서비스 이름·엔티티 ID·저장소 주소는 그대로라 다시 설정할 필요가 없습니다. 이미 추가해 둔 통합 항목은 기기·통합 목록에 예전 이름으로 남을 수 있으며, 그 화면에서 이름을 바꿀 수 있습니다.
+> 예전 이름은 Private HACS입니다. 화면에 보이는 이름만 바뀌었고, 통합 도메인(`private_hacs`)·서비스 이름·엔티티 ID·저장소 주소는 그대로라 다시 설정할 필요가 없습니다. 이미 추가해 둔 경우 통합 화면의 항목 제목은 예전 이름으로 남을 수 있으며, 그 화면에서 바꿀 수 있습니다. (기기 이름은 HA를 다시 시작하면 새 이름으로 바뀝니다)
 
 [![Pytest](https://github.com/Murianwind/private_hacs/actions/workflows/pytest.yml/badge.svg)](https://github.com/Murianwind/private_hacs/actions/workflows/pytest.yml)
 [![codecov](https://codecov.io/gh/Murianwind/private_hacs/graph/badge.svg)](https://codecov.io/gh/Murianwind/private_hacs)
