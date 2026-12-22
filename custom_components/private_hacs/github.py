@@ -267,7 +267,9 @@ class GitHubClient:
         없습니다'로 잘못 안내하지 않도록 예외로 알린다. 초안(draft)은 태그가 아직 없어
         설치할 수 없으므로 뺀다.
         """
-        url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page={max_count}"
+        # 초안을 거른 뒤 max_count개를 남기도록 넉넉히(100개) 받는다. max_count만 받으면
+        # 최신 항목이 초안일 때 공개 릴리즈가 있어도 빈 목록이 된다.
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page=100"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status == 404:
                 return []
@@ -285,7 +287,7 @@ class GitHubClient:
                 }
                 for r in releases
                 if isinstance(r, dict) and not r.get("draft")
-            ]
+            ][:max_count]
 
     # ------------------------------------------------------------------
     # Version resolution: release → tag → branch

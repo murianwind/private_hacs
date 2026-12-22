@@ -144,12 +144,15 @@ class TestWebSocketReconnect:
 
     _HARNESS = """
     const created = [];
+    let authOk = 0;
     class FakeWS {
       constructor(url) { this.url = url; this.sent = []; this.readyState = 0; created.push(this);
         setTimeout(() => { this.readyState = 1; this.onmessage({ data: JSON.stringify({ type: 'auth_required' }) }); }, 0); }
       send(raw) {
         const msg = JSON.parse(raw); this.sent.push(msg);
-        if (msg.type === 'auth') setTimeout(() => this.onmessage({ data: JSON.stringify({ type: 'auth_ok' }) }), 0);
+        if (msg.type !== 'auth' && !this.authed) throw new Error('인증 전에 명령을 보냄');
+        if (msg.type === 'auth') setTimeout(() => { this.authed = true; authOk += 1;
+          this.onmessage({ data: JSON.stringify({ type: 'auth_ok' }) }); }, 5);
       }
       close() { this.readyState = 3; if (this.onclose) this.onclose({}); }
     }
@@ -166,7 +169,7 @@ class TestWebSocketReconnect:
         Then:  기다리던 요청은 오류로 끝나 처리 중 상태가 풀리고, 다음 요청 전에 새로 연결한다
         """
         script = "\n".join([
-            "let ws = null, msgId = 1; const pendingRequests = {};",
+            "let ws = null, msgId = 1, wsConnecting = null; const pendingRequests = {};",
             _panel_function(HTML, "connectWS"),
             _panel_function(HTML, "wsSend"),
             self._HARNESS,
@@ -192,3 +195,65 @@ class TestWebSocketReconnect:
         assert out["firstError"]
         assert out["sockets"] == 2
         assert out["secondOk"] is True
+
+
+    def _run(self, body: str):
+        script = "\n".join([
+            "let ws = null, msgId = 1, wsConnecting = null; const pendingRequests = {};",
+            _panel_function(HTML, "connectWS"),
+            _panel_function(HTML, "wsSend"),
+            self._HARNESS,
+            """
+            function answer(sock) {
+              for (const m of sock.sent) if (m.id && !m.answered) { m.answered = true;
+                sock.onmessage({ data: JSON.stringify({ id: m.id, type: 'result', success: true, result: m.type }) }); }
+            }
+            (async () => {""" + body + """})().catch(e => console.log(JSON.stringify({ error: e.message })));
+            """,
+        ])
+        return _node(script)
+
+    def test_given_no_connection__when_two_requests_sent_together__then_one_socket_and_both_succeed(self):
+        """
+        Given: 연결이 없는 상태 (끊긴 뒤)
+        When:  fetchRepos처럼 요청 두 개를 Promise.all로 함께 보낸다
+        Then:  새 소켓은 하나만 만들고, 인증이 끝난 뒤 두 요청을 보내 둘 다 성공한다
+        """
+        out = self._run("""
+              const both = Promise.all([wsSend({ type: 'get_states' }), wsSend({ type: 'config/entity_registry/list' })]);
+              await new Promise(r => setTimeout(r, 30));
+              answer(created[0]);
+              const res = await both;
+              console.log(JSON.stringify({ sockets: created.length, ok: res.map(r => r.success) }));
+        """)
+        assert out == {"sockets": 1, "ok": [True, True]}
+
+    def test_given_socket_open_but_not_authenticated__when_request_sent__then_waits_for_auth(self):
+        """
+        Given: 소켓은 열렸지만 auth_ok를 받기 전
+        When:  요청을 보낸다
+        Then:  인증이 끝난 뒤에 명령을 보낸다 (FakeWS는 인증 전 명령에 예외를 낸다)
+        """
+        out = self._run("""
+              const first = connectWS();
+              await new Promise(r => setTimeout(r, 1));
+              const req = wsSend({ type: 'get_states' });
+              await new Promise(r => setTimeout(r, 30));
+              answer(created[0]);
+              await first; const res = await req;
+              const order = created[0].sent.map(m => m.type);
+              console.log(JSON.stringify({ sockets: created.length, order, ok: res.success }));
+        """)
+        assert out == {"sockets": 1, "order": ["auth", "get_states"], "ok": True}
+
+    def test_given_open_authenticated_socket__when_connect_called_again__then_reused(self):
+        """
+        Given: 인증까지 끝난 연결
+        When:  패널을 다시 열어 connectWS를 또 부른다
+        Then:  새 소켓을 만들지 않고 지금 연결을 쓴다
+        """
+        out = self._run("""
+              await connectWS(); await connectWS();
+              console.log(JSON.stringify({ sockets: created.length }));
+        """)
+        assert out == {"sockets": 1}

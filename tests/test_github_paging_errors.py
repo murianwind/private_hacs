@@ -168,10 +168,23 @@ class TestGetReleasesForPicker:
         When:  재설치 모달용 get_releases를 부른다
         Then:  초안은 목록에 없다
         """
-        url = f"{_API}/releases?per_page=10"
+        url = f"{_API}/releases?per_page=100"
         client, _session = _client({url: (200, [_rel("v2.0.0", draft=True), _rel("v1.0.0")], {})})
 
         result = await client.get_releases(_REPO, max_count=10)
+
+        assert [r["tag_name"] for r in result] == ["v1.0.0"]
+
+    async def test_given_newest_is_draft__when_one_requested__then_public_release_returned(self):
+        """
+        Given: 최신 릴리즈는 초안이고 그다음은 공개 릴리즈 (GitHub는 per_page만큼만 돌려줌)
+        When:  릴리즈 유무 확인처럼 get_releases(max_count=1)를 부른다
+        Then:  초안을 뺀 뒤 공개 릴리즈 1개를 돌려준다 (초안 때문에 '릴리즈 없음'이 되지 않음)
+        """
+        url = f"{_API}/releases?per_page=100"
+        client, _session = _client({url: (200, [_rel("v2.0.0", draft=True), _rel("v1.0.0"), _rel("v0.9.0")], {})})
+
+        result = await client.get_releases(_REPO, max_count=1)
 
         assert [r["tag_name"] for r in result] == ["v1.0.0"]
 
@@ -192,7 +205,7 @@ class TestGetReleasesForPicker:
         When:  get_releases를 부른다
         Then:  빈 목록 대신 예외를 던져 '릴리즈가 없습니다'로 잘못 안내하지 않는다
         """
-        url = f"{_API}/releases?per_page=10"
+        url = f"{_API}/releases?per_page=100"
         client, _session = _client({url: (status, {}, {})})
         with pytest.raises(exc):
             await client.get_releases(_REPO)
