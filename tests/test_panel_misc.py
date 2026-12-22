@@ -144,14 +144,13 @@ class TestWebSocketReconnect:
 
     _HARNESS = """
     const created = [];
-    let authOk = 0;
     class FakeWS {
       constructor(url) { this.url = url; this.sent = []; this.readyState = 0; created.push(this);
         setTimeout(() => { this.readyState = 1; this.onmessage({ data: JSON.stringify({ type: 'auth_required' }) }); }, 0); }
       send(raw) {
         const msg = JSON.parse(raw); this.sent.push(msg);
         if (msg.type !== 'auth' && !this.authed) throw new Error('인증 전에 명령을 보냄');
-        if (msg.type === 'auth') setTimeout(() => { this.authed = true; authOk += 1;
+        if (msg.type === 'auth') setTimeout(() => { this.authed = true;
           this.onmessage({ data: JSON.stringify({ type: 'auth_ok' }) }); }, 5);
       }
       close() { this.readyState = 3; if (this.onclose) this.onclose({}); }
