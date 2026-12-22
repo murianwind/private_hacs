@@ -210,6 +210,61 @@ class TestReadmeImageService:
             await _call_image(hass, github, {"repo": "owner/repo", "path": "a.png"})
 
 
+class TestReadmeServicesLifecycle:
+
+    async def test_given_registered__when_unregistered__then_readme_image_service_removed(self, hass):
+        """
+        Given: 서비스를 모두 등록했다
+        When:  통합을 내리며 async_unregister_services를 부른다
+        Then:  get_readme_image를 포함해 private_hacs 서비스가 하나도 남지 않는다
+        """
+        services.async_register_services(hass)
+        assert hass.services.has_service("private_hacs", "get_readme_image")
+
+        services.async_unregister_services(hass)
+
+        assert hass.services.async_services().get("private_hacs", {}) == {}
+
+    async def test_given_readme_in_docs__when_get_readme__then_path_returned(self, hass):
+        """
+        Given: README가 docs/README.md에 있다 (GitHub /readme API는 docs/·.github/의 README도 준다)
+        When:  get_readme 서비스를 부른다
+        Then:  내용과 함께 README 경로를 돌려줘 패널이 그 폴더 기준으로 상대 경로를 푼다
+        """
+        github = MagicMock()
+        github.get_readme = AsyncMock(return_value={"content": "# x", "path": "docs/README.md"})
+        with patch.object(services, "_require_entry_data", return_value={"github": github}):
+            services.async_register_services(hass)
+            result = await hass.services.async_call(
+                "private_hacs", "get_readme", {"repo": "owner/repo"},
+                blocking=True, return_response=True,
+            )
+        assert result == {"content": "# x", "path": "docs/README.md"}
+
+    async def test_given_github_readme_response__when_read__then_content_and_path(self):
+        """
+        Given: GitHub /readme 응답(base64 내용과 path)
+        When:  get_readme
+        Then:  디코딩한 내용과 README 경로를 함께 돌려준다
+        """
+        body = {"encoding": "base64", "content": base64.b64encode("# 제목".encode()).decode(),
+                "path": "docs/README.md"}
+
+        class _JsonSession:
+            @asynccontextmanager
+            async def _get(self, url, headers=None):
+                resp = MagicMock()
+                resp.status = 200
+                resp.json = AsyncMock(return_value=body)
+                yield resp
+
+            def get(self, url, headers=None):
+                return self._get(url, headers=headers)
+
+        readme = await GitHubClient(token="t", session=_JsonSession()).get_readme("owner/repo", "main")
+        assert readme == {"content": "# 제목", "path": "docs/README.md"}
+
+
 # ── 패널 함수 (node) ──────────────────────────────────────────────
 
 _FUNCS = ("hasUrlScheme", "readmeRepoPath", "readmeImageTarget", "readmeLinkHref", "githubSlug")
@@ -232,6 +287,11 @@ def _run_panel(expr_cases: list) -> list:
 REPO = "murianwind/apexcharts-card"
 
 
+def _with_absolute(expected: dict | None) -> dict | None:
+    """절대 주소(ref가 주소에 있음)인지 표시를 붙인다. 절대 주소는 조회 실패 시 원래 주소로 되돌린다."""
+    return None if expected is None else {**expected, "absolute": expected["ref"] is not None}
+
+
 @pytest.mark.skipif(not NODE and not IN_CI, reason="node가 없다")
 class TestPanelReadmeFunctions:
 
@@ -250,6 +310,11 @@ class TestPanelReadmeFunctions:
         # 그 밖에는 브라우저가 그대로 받는다
         ("https://github.com/miumida/kweather/blob/master/img/Screenshot_1.png?raw=true", None),
         ("https://img.shields.io/badge/HACS-Supported-green.svg", None),
+        # refs/heads/, refs/tags/ 접두어가 붙은 주소
+        ("https://raw.githubusercontent.com/murianwind/apexcharts-card/refs/heads/main/a.png",
+         {"ref": "main", "path": "a.png"}),
+        ("https://github.com/murianwind/apexcharts-card/raw/refs/tags/v1.0/docs/b.png",
+         {"ref": "v1.0", "path": "docs/b.png"}),
         ("http://github.com/murianwind/apexcharts-card/raw/main/a.png", None),
         ("docs/readme.md", None),
         ("../outside.png", None),
@@ -261,7 +326,24 @@ class TestPanelReadmeFunctions:
         When:  readmeImageTarget으로 해석한다
         Then:  같은 저장소의 그림만 {ref, path}로, 나머지는 null
         """
-        assert _run_panel([f"readmeImageTarget({json.dumps(src)}, {json.dumps(REPO)})"]) == [expected]
+        assert _run_panel([f"readmeImageTarget({json.dumps(src)}, {json.dumps(REPO)}, '')"]) == [
+            _with_absolute(expected)]
+
+    @pytest.mark.parametrize("src, expected", [
+        ("img/a.png", {"ref": None, "path": "docs/img/a.png"}),
+        ("../logo.svg", {"ref": None, "path": "logo.svg"}),
+        ("/root.png", {"ref": None, "path": "root.png"}),
+        ("../../out.png", None),
+        ("https://github.com/murianwind/apexcharts-card/raw/main/x.png", {"ref": "main", "path": "x.png"}),
+    ])
+    def test_given_readme_in_docs__when_image_resolved__then_relative_to_readme_folder(self, src, expected):
+        """
+        Given: docs/README.md의 그림 주소
+        When:  README 폴더(docs)를 기준으로 해석한다
+        Then:  상대 경로는 docs 기준, '/'로 시작하면 저장소 루트 기준, 절대 주소는 그대로 푼다
+        """
+        assert _run_panel([f"readmeImageTarget({json.dumps(src)}, {json.dumps(REPO)}, 'docs')"]) == [
+            _with_absolute(expected)]
 
     @pytest.mark.parametrize("href, branch, expected", [
         ("src/apex-layouts.ts", "main",
@@ -279,8 +361,17 @@ class TestPanelReadmeFunctions:
         When:  readmeLinkHref로 바꾼다
         Then:  상대 링크는 그 저장소·브랜치의 GitHub 주소, 절대 주소는 그대로, 저장소 밖이면 null
         """
-        expr = f"readmeLinkHref({json.dumps(href)}, {json.dumps(REPO)}, {json.dumps(branch)})"
+        expr = f"readmeLinkHref({json.dumps(href)}, {json.dumps(REPO)}, {json.dumps(branch)}, '')"
         assert _run_panel([expr]) == [expected]
+
+    def test_given_readme_in_github_folder__when_link_resolved__then_relative_to_readme_folder(self):
+        """
+        Given: .github/README.md의 상대 링크 '../LICENSE'
+        When:  README 폴더(.github)를 기준으로 바꾼다
+        Then:  저장소 루트의 LICENSE GitHub 주소가 된다 (버리지 않는다)
+        """
+        expr = f"readmeLinkHref('../LICENSE', {json.dumps(REPO)}, 'main', '.github')"
+        assert _run_panel([expr]) == ["https://github.com/murianwind/apexcharts-card/blob/main/LICENSE"]
 
     def test_given_headings__when_slugged__then_same_as_github_toc_anchors(self):
         """

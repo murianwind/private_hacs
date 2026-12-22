@@ -241,10 +241,11 @@ class GitHubClient:
             for rel_path, sha in remote_files.items()
         )
 
-    async def get_readme(self, repo: str, branch: str | None = None) -> str | None:
-        """README 내용(base64 디코딩)을 돌려줍니다.
+    async def get_readme(self, repo: str, branch: str | None = None) -> dict | None:
+        """README 내용(base64 디코딩)과 저장소 안 경로를 {"content", "path"}로 돌려줍니다.
 
-        branch가 없으면 ref 없이 저장소 기본 브랜치의 README를 조회한다. README가 없으면(404)
+        branch가 없으면 ref 없이 저장소 기본 브랜치의 README를 조회한다. GitHub는 루트뿐 아니라
+        docs/·.github/의 README도 돌려주므로 경로를 함께 넘긴다. README가 없으면(404)
         None이고, 인증·권한·서버 오류는 '내용 없음'과 구분되도록 예외로 알린다.
         """
         url = f"{_GITHUB_API}/repos/{_repo(repo)}/readme"
@@ -257,7 +258,10 @@ class GitHubClient:
                 raise _api_error("README 조회", repo, resp.status)
             data = await resp.json()
             if data.get("encoding") == "base64":
-                return base64.b64decode(data["content"]).decode("utf-8")
+                return {
+                    "content": base64.b64decode(data["content"]).decode("utf-8"),
+                    "path": data.get("path") or "README.md",
+                }
             return None
 
     async def get_file_bytes(

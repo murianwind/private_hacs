@@ -247,7 +247,7 @@ class TestDoGetReadme:
         repos = [make_repo_item(branch="main")]
         store = make_store()
         github = AsyncMock()
-        github.get_readme = AsyncMock(return_value="# Private HACS\n테스트 README")
+        github.get_readme = AsyncMock(return_value={"content": "# Private HACS\n테스트 README", "path": "README.md"})
 
         coord = MagicMock()
         coord.repos = list(repos)
@@ -671,7 +671,7 @@ class TestRegisterServices:
         """
         Given: 서비스 등록됨
         When:  async_unregister_services 호출
-        Then:  11개 서비스 모두 async_remove 호출
+        Then:  12개 서비스 모두 async_remove 호출
         """
         from custom_components.private_hacs.services import async_unregister_services
 
@@ -681,7 +681,7 @@ class TestRegisterServices:
 
         async_unregister_services(hass)
 
-        assert hass.services.async_remove.call_count == 11
+        assert hass.services.async_remove.call_count == 12
 
     def test_given_services_not_registered__when_unregister__then_skipped(self):
         """

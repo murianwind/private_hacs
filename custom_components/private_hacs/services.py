@@ -215,7 +215,7 @@ def async_unregister_services(hass: HomeAssistant) -> None:
     for svc in (
         _INSTALL, _UNINSTALL, _REFRESH, _ADD_REPO, _REMOVE_REPO,
         _TOGGLE_BRANCH, _SET_UPDATE_MODE, _CHANGE_BRANCH,
-        _GET_REPO_INFO, _GET_README, _GET_RELEASES,
+        _GET_REPO_INFO, _GET_README, _GET_README_IMAGE, _GET_RELEASES,
     ):
         if hass.services.has_service(DOMAIN, svc):
             hass.services.async_remove(DOMAIN, svc)
@@ -998,10 +998,13 @@ async def _do_get_readme(hass: HomeAssistant, repo: str, branch: str | None) -> 
     ed = _require_entry_data(hass)
     github = ed["github"]
     try:
-        content = await github.get_readme(repo, branch)
+        readme = await github.get_readme(repo, branch)
     except Exception as exc:
         raise HomeAssistantError(f"README 조회 실패: {exc}") from exc
-    return {"content": content or "해당 저장소에 작성된 README가 없습니다."}
+    if not readme or not readme["content"]:
+        return {"content": "해당 저장소에 작성된 README가 없습니다.", "path": ""}
+    # path: README가 docs/·.github/에 있을 수 있어 패널이 그 폴더 기준으로 상대 경로를 푼다.
+    return {"content": readme["content"], "path": readme["path"]}
 
 
 async def _do_get_readme_image(

@@ -1080,11 +1080,12 @@ const README_HEADINGS = 'h1,h2,h3,h4,h5,h6';
 
 function hasUrlScheme(s) { return /^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith('//'); }
 
-// README 기준 상대 경로를 저장소 루트 기준 경로로 바꾼다. 루트 밖을 가리키거나 비어 있으면 null.
-function readmeRepoPath(rel) {
+// README 폴더(baseDir) 기준 상대 경로를 저장소 루트 기준 경로로 바꾼다. '/'로 시작하면 루트 기준이다
+// (GitHub와 같다). 루트 밖을 가리키거나 비어 있으면 null.
+function readmeRepoPath(rel, baseDir) {
   let p = String(rel).split(/[?#]/)[0];
   try { p = decodeURIComponent(p); } catch (e) { return null; }
-  const out = [];
+  const out = (p.startsWith('/') || !baseDir) ? [] : String(baseDir).split('/').filter(Boolean);
   for (const seg of p.split('/')) {
     if (seg === '' || seg === '.') continue;
     if (seg === '..') { if (!out.length) return null; out.pop(); continue; }
@@ -1093,9 +1094,10 @@ function readmeRepoPath(rel) {
   return out.length ? out.join('/') : null;
 }
 
-// 그림 주소가 이 저장소의 그림 파일이면 { ref, path }, 아니면 null.
-// ref가 null이면 README와 같은 브랜치에서 읽는다.
-function readmeImageTarget(src, repo) {
+// 그림 주소가 이 저장소의 그림 파일이면 { ref, path, absolute }, 아니면 null.
+// ref가 null이면 README와 같은 브랜치에서 읽는다. absolute는 브라우저가 직접 받을 수도 있는
+// 절대 주소인지다(HA 조회가 실패하면 원래 주소로 되돌린다).
+function readmeImageTarget(src, repo, baseDir) {
   const s = String(src || '').trim();
   if (!s) return null;
   let ref = null, path;
@@ -1108,21 +1110,26 @@ function readmeImageTarget(src, repo) {
     if (u.hostname === 'github.com' && (segs[2] === 'raw' || segs[2] === 'blob')) rest = segs.slice(3);
     else if (u.hostname === 'raw.githubusercontent.com') rest = segs.slice(2);
     else return null;
-    if ((segs[0] + '/' + segs[1]).toLowerCase() !== String(repo).toLowerCase() || rest.length < 2) return null;
+    if ((segs[0] + '/' + segs[1]).toLowerCase() !== String(repo).toLowerCase()) return null;
+    // refs/heads/<브랜치>, refs/tags/<태그> 형식은 접두어를 떼고 푼다. '/'가 든 브랜치는
+    // 주소만으로 경계를 알 수 없어 첫 구간을 ref로 보고, 실패하면 원래 주소로 되돌린다.
+    if (rest[0] === 'refs' && (rest[1] === 'heads' || rest[1] === 'tags')) rest = rest.slice(2);
+    if (rest.length < 2) return null;
     try { ref = decodeURIComponent(rest[0]); } catch (e) { return null; }
-    path = readmeRepoPath(rest.slice(1).join('/'));
+    path = readmeRepoPath(rest.slice(1).join('/'), '');
   } else {
-    path = readmeRepoPath(s);
+    path = readmeRepoPath(s, baseDir);
   }
-  return path && README_IMAGE_EXT.test(path) ? { ref, path } : null;
+  return path && README_IMAGE_EXT.test(path) ? { ref, path, absolute: ref !== null } : null;
 }
 
-// 링크 주소를 패널에서 열 주소로 바꾼다. 상대 링크는 저장소의 GitHub 주소로, 열 수 없으면 null.
-function readmeLinkHref(href, repo, branch) {
+// 링크 주소를 패널에서 열 주소로 바꾼다. 상대 링크는 README 폴더(baseDir) 기준으로 푼 저장소의
+// GitHub 주소로, 열 수 없으면 null.
+function readmeLinkHref(href, repo, branch, baseDir) {
   const h = String(href).trim();
   if (hasUrlScheme(h)) return h;
   const hashAt = h.indexOf('#');
-  const path = readmeRepoPath(hashAt < 0 ? h : h.slice(0, hashAt));
+  const path = readmeRepoPath(hashAt < 0 ? h : h.slice(0, hashAt), baseDir);
   if (!path) return null;
   const enc = s => s.split('/').map(encodeURIComponent).join('/');
   return 'https://github.com/' + repo + '/blob/' + enc(branch || 'HEAD') + '/' + enc(path)
@@ -1143,8 +1150,10 @@ function githubSlug(text, seen) {
 }
 
 // 렌더링된 README에 앵커를 달고 링크를 고친 뒤, HA가 받아 줄 그림 목록을 돌려준다.
+// readmePath는 저장소 안 README 경로(docs/README.md 등)로, 상대 경로를 그 폴더 기준으로 푼다.
 // 패널 요소의 id와 겹치지 않도록 id 대신 data-readme-anchor 속성을 쓴다.
-function decorateReadme(root, repo, branch) {
+function decorateReadme(root, repo, branch, readmePath) {
+  const baseDir = String(readmePath || '').split('/').slice(0, -1).join('/');
   const seen = new Map();
   root.querySelectorAll(README_HEADINGS).forEach(h => {
     h.setAttribute('data-readme-anchor', githubSlug(h.textContent, seen));
@@ -1152,7 +1161,7 @@ function decorateReadme(root, repo, branch) {
   root.querySelectorAll('a[href]').forEach(a => {
     const href = a.getAttribute('href');
     if (href.startsWith('#')) return;
-    const next = readmeLinkHref(href, repo, branch);
+    const next = readmeLinkHref(href, repo, branch, baseDir);
     if (next === null) { a.removeAttribute('href'); return; }
     a.setAttribute('href', next);
     a.setAttribute('target', '_blank');
@@ -1160,28 +1169,38 @@ function decorateReadme(root, repo, branch) {
   });
   const images = [];
   root.querySelectorAll('img[src]').forEach(img => {
-    const target = readmeImageTarget(img.getAttribute('src'), repo);
+    const src = img.getAttribute('src');
+    const target = readmeImageTarget(src, repo, baseDir);
     if (!target) return;
-    img.removeAttribute('src');
-    if (images.length < README_IMAGE_LIMIT) {
-      images.push({ img, ref: target.ref || branch || null, path: target.path });
+    if (images.length >= README_IMAGE_LIMIT) {
+      // 한도를 넘으면 절대 주소는 브라우저가 직접 받게 두고, 상대 경로는 대체 텍스트로 둔다.
+      if (!target.absolute) img.removeAttribute('src');
+      return;
     }
+    img.removeAttribute('src');
+    images.push({
+      img, ref: target.ref || branch || null, path: target.path,
+      fallback: target.absolute ? src : null,
+    });
   });
   return images;
 }
 
-// 그림을 HA에서 받아 채운다. 받지 못한 그림은 대체 텍스트를 그대로 둔다.
+// 그림을 HA에서 받아 채운다. 받지 못하면 절대 주소 그림은 원래 주소로 되돌리고(공개 저장소면
+// 브라우저가 직접 받는다), 상대 경로 그림은 대체 텍스트를 그대로 둔다.
 async function loadReadmeImages(repo, images) {
-  await Promise.all(images.map(async ({ img, ref, path }) => {
+  await Promise.all(images.map(async ({ img, ref, path, fallback }) => {
+    let uri = null;
     try {
       const data = ref ? { repo, branch: ref, path } : { repo, path };
       const res = await wsSend({
         type: 'call_service', domain: 'private_hacs', service: 'get_readme_image',
         service_data: data, return_response: true,
       });
-      const uri = !res.error && ((res.result && res.result.response) || {}).data_uri;
-      if (typeof uri === 'string' && README_DATA_URI.test(uri)) img.setAttribute('src', uri);
-    } catch (e) { /* 대체 텍스트를 그대로 둔다 */ }
+      uri = !res.error && ((res.result && res.result.response) || {}).data_uri;
+    } catch (e) { /* 아래에서 원래 주소로 되돌린다 */ }
+    if (typeof uri === 'string' && README_DATA_URI.test(uri)) img.setAttribute('src', uri);
+    else if (fallback) img.setAttribute('src', fallback);
   }));
 }
 
@@ -1579,11 +1598,11 @@ async function openReadmeModal(repoUrl, name, branch) {
       service_data: branch ? { repo: repoUrl, branch } : { repo: repoUrl }, return_response: true,
     });
     if (res.error) throw new Error(res.error.message || '조회 실패');
-    const content = ((res.result && res.result.response) || res.response || res.result || {}).content || README_MISSING_TEXT;
+    const readme = (res.result && res.result.response) || res.response || res.result || {};
     const box = $el('readmeContent');
-    box.innerHTML = renderMarkdownSafe(content);
+    box.innerHTML = renderMarkdownSafe(readme.content || README_MISSING_TEXT);
     bindReadmeAnchors(box);
-    loadReadmeImages(repoUrl, decorateReadme(box, repoUrl, branch));
+    loadReadmeImages(repoUrl, decorateReadme(box, repoUrl, branch, readme.path));
   } catch (err) {
     $el('readmeContent').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>' + esc(err.message) + '</p></div>';
   }

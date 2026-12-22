@@ -31,14 +31,14 @@ CODE = "\n".join([
     window.__calls = [];
     async function wsSend(msg) {
       window.__calls.push(msg.service_data);
-      if (msg.service_data.path === 'docs/missing.png') return { error: { message: 'x' } };
+      if (/missing/.test(msg.service_data.path)) return { error: { message: 'x' } };
       return { result: { response: { data_uri: 'data:image/png;base64,AAAA' } } };
     }
-    async function run(md) {
+    async function run(md, readmePath) {
       const box = document.getElementById('box');
       box.innerHTML = renderMarkdownSafe(md);
       bindReadmeAnchors(box);
-      await loadReadmeImages('owner/repo', decorateReadme(box, 'owner/repo', 'dev'));
+      await loadReadmeImages('owner/repo', decorateReadme(box, 'owner/repo', 'dev', readmePath));
       let scrolled = null;
       HTMLElement.prototype.scrollIntoView = function () { scrolled = this.getAttribute('data-readme-anchor'); };
       box.querySelector('a[href="#series-show-options"]').click();
@@ -49,6 +49,8 @@ CODE = "\n".join([
         header: img('Header').getAttribute('src'),
         rel: img('rel').getAttribute('src'),
         missing: img('missing').getAttribute('src'),
+        absMissing: img('absmissing').getAttribute('src'),
+        overLimit: [img('abs30').getAttribute('src'), img('rel31').getAttribute('src')],
         badge: img('badge').getAttribute('src'),
         badgeBr: !!img('badge').parentElement.querySelector('br'),
         scrolled,
@@ -69,7 +71,11 @@ MD = """# Card <!-- omit in toc -->
 
 ![Header](https://github.com/owner/repo/raw/main/docs/Header.png)
 ![rel](docs/rel.png)
-![missing](docs/missing.png)
+![missing](missing.png)
+![absmissing](https://raw.githubusercontent.com/owner/repo/feature/x/missing.png)
+""" + "".join(f"![r{i}](r{i}.png)\n" for i in range(27)) + """\
+![abs30](https://github.com/owner/repo/raw/main/abs30.png)
+![rel31](rel31.png)
 
 - [toc](#series-show-options)
 - [doc](docs/guide.md)
@@ -89,7 +95,7 @@ with sync_playwright() as p:
     page.set_content("<div id=box></div>")
     for code in (job["marked"], job["purify"], job["code"]):
         page.add_script_tag(content=code)
-    out = page.evaluate("md => run(md)", job["md"])
+    out = page.evaluate("([md, p]) => run(md, p)", [job["md"], "docs/README.md"])
     browser.close()
 print(json.dumps(out))
 """
@@ -108,19 +114,29 @@ class TestReadmeViewInBrowser:
 
     def test_given_repo_images__when_rendered__then_loaded_through_ha(self, result):
         """
-        Given: 같은 저장소의 절대 주소 그림, 상대 경로 그림, 없는 그림, 다른 사이트 배지
+        Given: docs/README.md의 같은 저장소 절대 주소 그림, 상대 경로 그림, 없는 그림, 다른 사이트 배지
         When:  README 창에 렌더링한다
         Then:  같은 저장소 그림만 HA 서비스로 받아 data URI로 보이고(주소의 브랜치, 상대 경로는
-               README 브랜치), 받지 못한 그림은 주소 없이 대체 텍스트로, 배지는 원래 주소 그대로다
+               README 브랜치와 README 폴더 기준), 받지 못한 상대 경로 그림은 대체 텍스트로,
+               배지는 원래 주소 그대로다
         """
-        assert sorted(result["calls"], key=lambda c: c["path"]) == [
-            {"repo": "owner/repo", "branch": "main", "path": "docs/Header.png"},
-            {"repo": "owner/repo", "branch": "dev", "path": "docs/missing.png"},
-            {"repo": "owner/repo", "branch": "dev", "path": "docs/rel.png"},
-        ]
+        calls = {c["path"]: c for c in result["calls"]}
+        assert calls["docs/Header.png"] == {"repo": "owner/repo", "branch": "main", "path": "docs/Header.png"}
+        assert calls["docs/docs/rel.png"] == {"repo": "owner/repo", "branch": "dev", "path": "docs/docs/rel.png"}
+        assert len(result["calls"]) == 30
         assert result["header"] == result["rel"] == "data:image/png;base64,AAAA"
         assert result["missing"] is None
         assert result["badge"] == "https://img.shields.io/badge/a-b-green.svg"
+
+    def test_given_absolute_image_fails_or_over_limit__when_rendered__then_original_src_kept(self, result):
+        """
+        Given: '/'가 든 브랜치라 HA 조회가 실패하는 절대 주소 그림, 30장을 넘는 절대·상대 그림
+        When:  렌더링한다
+        Then:  절대 주소 그림은 원래 주소로 돌아가 브라우저가 직접 받고(공개 저장소면 보인다),
+               30장을 넘는 상대 경로 그림은 대체 텍스트로 남는다
+        """
+        assert result["absMissing"] == "https://raw.githubusercontent.com/owner/repo/feature/x/missing.png"
+        assert result["overLimit"] == ["https://github.com/owner/repo/raw/main/abs30.png", None]
 
     def test_given_badges_on_separate_lines__when_rendered__then_same_line(self, result):
         """
@@ -145,8 +161,8 @@ class TestReadmeViewInBrowser:
         """
         Given: 상대 링크와 외부 링크
         When:  렌더링한다
-        Then:  상대 링크는 저장소 README 브랜치의 GitHub 주소로 바뀌고, 둘 다 새 탭에서 열린다
+        Then:  상대 링크는 README 브랜치·폴더 기준 GitHub 주소로 바뀌고, 둘 다 새 탭에서 열린다
         """
-        assert result["doc"] == ["https://github.com/owner/repo/blob/dev/docs/guide.md",
+        assert result["doc"] == ["https://github.com/owner/repo/blob/dev/docs/docs/guide.md",
                                  "_blank", "noopener noreferrer"]
         assert result["ext"] == ["https://example.com", "_blank"]

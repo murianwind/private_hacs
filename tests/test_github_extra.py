@@ -86,7 +86,7 @@ async def test_get_readme__given_readme_exists__when_called__then_returns_decode
     encoded = base64.b64encode(content.encode()).decode()
     client = _make_client([(200, {"encoding": "base64", "content": encoded})])
     result = await client.get_readme("Murianwind/private_hacs", "main")
-    assert result == content
+    assert result == {"content": content, "path": "README.md"}  # path가 없는 응답은 루트 README로 본다
 
 
 @pytest.mark.asyncio

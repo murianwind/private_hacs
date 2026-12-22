@@ -312,7 +312,7 @@ async def test_given_change_running__when_read_only_service_called__then_it_is_n
     Then:  기다리지 않고 바로 끝남
     """
     hass, github = _make_setup()
-    github.get_readme = AsyncMock(return_value="# README")
+    github.get_readme = AsyncMock(return_value={"content": "# README", "path": "README.md"})
     github.get_releases = AsyncMock(return_value=[])
     lock = mutation_lock(hass)
 
