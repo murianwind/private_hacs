@@ -751,9 +751,9 @@ async function fetchRepos() {
       const active = (s.state !== 'unavailable' && a.active !== undefined)
         ? Boolean(a.active) : (s.state !== 'unavailable');
 
-      const rawName = a.friendly_name || s.entity_id;
-      let cleanName = rawName.replace(/ update$/i, '').replace(/ \([^)]+\)$/, '');
-      if (cleanName.startsWith('Private HACS ')) cleanName = cleanName.slice(13);
+      // 카드 제목은 저장소 이름이다. HA는 friendly_name 앞에 기기 이름(Private Marketplace)을
+      // 붙이므로, 엔티티가 저장소 이름을 그대로 담아 두는 title 속성을 쓴다.
+      const repoName = a.title || component_id;
 
       let repoUrl = '';
       if (a.release_url) {
@@ -763,7 +763,7 @@ async function fetchRepos() {
 
       return {
         entity_id: s.entity_id, entry_key, component_id, branch,
-        name: cleanName, repo_url: repoUrl,
+        name: repoName, repo_url: repoUrl,
         installed_version: installed, latest_version: latest,
         installed_commit_sha: a.installed_commit_sha || null,
         installed_manifest_version: a.installed_manifest_version || null,
