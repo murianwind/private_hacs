@@ -97,9 +97,10 @@ async def test_given_user__when_update_entity_install__then_only_admin_or_automa
     hass, hass_read_only_user, hass_admin_user, who, allowed
 ):
     """
-    Given: 관리자가 아닌 사용자 / 관리자 / 사용자 정보 없는 호출(자동화)
-    When:  update 엔티티의 설치(update.install → async_install)를 실행한다
-    Then:  관리자가 아니면 Unauthorized이고 설치하지 않는다. 관리자와 자동화는 설치한다
+    Given: 관리자가 아닌 사용자 / 관리자 / 사용자 정보 없는 호출
+    When:  update 엔티티의 async_install을 직접 실행한다 (HA의 update.install 서비스는 이 엔티티에
+           INSTALL 기능이 없어 여기까지 오지 않는다. 이 확인은 2차 방어다)
+    Then:  관리자가 아니면 Unauthorized이고 설치하지 않는다. 관리자와 사용자 정보 없는 호출은 설치한다
     """
     from custom_components.private_hacs.update import PrivateHacsUpdateEntity
 
