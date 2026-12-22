@@ -1059,11 +1059,146 @@ const README_SANITIZE_OPTIONS = {
 };
 function renderMarkdownSafe(content) {
   if (window.marked && typeof marked.parse === 'function' && window.DOMPurify) {
-    marked.setOptions({ gfm: true, breaks: true });
+    // GitHub는 README 파일의 줄바꿈 하나를 줄바꿈으로 보지 않는다(breaks: false). 그래서 줄마다 쓴
+    // 배지도 한 줄에 이어서 보인다.
+    marked.setOptions({ gfm: true, breaks: false });
     const safe = DOMPurify.sanitize(marked.parse(content), README_SANITIZE_OPTIONS);
     return '<div class="markdown-body">' + safe + '</div>';
   }
   return '<pre style="white-space:pre-wrap">' + esc(content) + '</pre>';
+}
+
+// ── README 그림·링크·목차 ──
+// 비공개 저장소의 그림은 브라우저가 GitHub 로그인 없이 받을 수 없으므로, 같은 저장소의 그림은
+// HA가 저장된 토큰으로 받아(get_readme_image) data URI로 보여 준다. 상대 링크는 그 저장소의
+// GitHub 주소로 바꾸고, 목차의 #링크는 README 창 안에서 해당 제목으로 스크롤한다.
+const README_MISSING_TEXT = '해당 저장소에 작성된 README가 없습니다.';
+const README_IMAGE_LIMIT = 30;
+const README_IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg)$/i;
+const README_DATA_URI = /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,/;
+const README_HEADINGS = 'h1,h2,h3,h4,h5,h6';
+
+function hasUrlScheme(s) { return /^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith('//'); }
+
+// README 기준 상대 경로를 저장소 루트 기준 경로로 바꾼다. 루트 밖을 가리키거나 비어 있으면 null.
+function readmeRepoPath(rel) {
+  let p = String(rel).split(/[?#]/)[0];
+  try { p = decodeURIComponent(p); } catch (e) { return null; }
+  const out = [];
+  for (const seg of p.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') { if (!out.length) return null; out.pop(); continue; }
+    out.push(seg);
+  }
+  return out.length ? out.join('/') : null;
+}
+
+// 그림 주소가 이 저장소의 그림 파일이면 { ref, path }, 아니면 null.
+// ref가 null이면 README와 같은 브랜치에서 읽는다.
+function readmeImageTarget(src, repo) {
+  const s = String(src || '').trim();
+  if (!s) return null;
+  let ref = null, path;
+  if (hasUrlScheme(s)) {
+    let u;
+    try { u = new URL(s); } catch (e) { return null; }
+    if (u.protocol !== 'https:') return null;
+    const segs = u.pathname.split('/').filter(Boolean);
+    let rest;
+    if (u.hostname === 'github.com' && (segs[2] === 'raw' || segs[2] === 'blob')) rest = segs.slice(3);
+    else if (u.hostname === 'raw.githubusercontent.com') rest = segs.slice(2);
+    else return null;
+    if ((segs[0] + '/' + segs[1]).toLowerCase() !== String(repo).toLowerCase() || rest.length < 2) return null;
+    try { ref = decodeURIComponent(rest[0]); } catch (e) { return null; }
+    path = readmeRepoPath(rest.slice(1).join('/'));
+  } else {
+    path = readmeRepoPath(s);
+  }
+  return path && README_IMAGE_EXT.test(path) ? { ref, path } : null;
+}
+
+// 링크 주소를 패널에서 열 주소로 바꾼다. 상대 링크는 저장소의 GitHub 주소로, 열 수 없으면 null.
+function readmeLinkHref(href, repo, branch) {
+  const h = String(href).trim();
+  if (hasUrlScheme(h)) return h;
+  const hashAt = h.indexOf('#');
+  const path = readmeRepoPath(hashAt < 0 ? h : h.slice(0, hashAt));
+  if (!path) return null;
+  const enc = s => s.split('/').map(encodeURIComponent).join('/');
+  return 'https://github.com/' + repo + '/blob/' + enc(branch || 'HEAD') + '/' + enc(path)
+    + (hashAt < 0 ? '' : h.slice(hashAt));
+}
+
+// GitHub와 같은 규칙의 제목 앵커(github-slugger): 소문자로 바꾸고 글자·숫자·'_'·'-'·공백만 남긴 뒤
+// 공백을 '-'로 바꾼다. 같은 앵커가 또 나오면 -1, -2를 붙인다. seen은 README 한 편에서 함께 쓴다.
+function githubSlug(text, seen) {
+  const base = String(text).toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
+  let slug = base;
+  while (seen.has(slug)) {
+    seen.set(base, seen.get(base) + 1);
+    slug = base + '-' + seen.get(base);
+  }
+  seen.set(slug, 0);
+  return slug;
+}
+
+// 렌더링된 README에 앵커를 달고 링크를 고친 뒤, HA가 받아 줄 그림 목록을 돌려준다.
+// 패널 요소의 id와 겹치지 않도록 id 대신 data-readme-anchor 속성을 쓴다.
+function decorateReadme(root, repo, branch) {
+  const seen = new Map();
+  root.querySelectorAll(README_HEADINGS).forEach(h => {
+    h.setAttribute('data-readme-anchor', githubSlug(h.textContent, seen));
+  });
+  root.querySelectorAll('a[href]').forEach(a => {
+    const href = a.getAttribute('href');
+    if (href.startsWith('#')) return;
+    const next = readmeLinkHref(href, repo, branch);
+    if (next === null) { a.removeAttribute('href'); return; }
+    a.setAttribute('href', next);
+    a.setAttribute('target', '_blank');
+    a.setAttribute('rel', 'noopener noreferrer');
+  });
+  const images = [];
+  root.querySelectorAll('img[src]').forEach(img => {
+    const target = readmeImageTarget(img.getAttribute('src'), repo);
+    if (!target) return;
+    img.removeAttribute('src');
+    if (images.length < README_IMAGE_LIMIT) {
+      images.push({ img, ref: target.ref || branch || null, path: target.path });
+    }
+  });
+  return images;
+}
+
+// 그림을 HA에서 받아 채운다. 받지 못한 그림은 대체 텍스트를 그대로 둔다.
+async function loadReadmeImages(repo, images) {
+  await Promise.all(images.map(async ({ img, ref, path }) => {
+    try {
+      const data = ref ? { repo, branch: ref, path } : { repo, path };
+      const res = await wsSend({
+        type: 'call_service', domain: 'private_hacs', service: 'get_readme_image',
+        service_data: data, return_response: true,
+      });
+      const uri = !res.error && ((res.result && res.result.response) || {}).data_uri;
+      if (typeof uri === 'string' && README_DATA_URI.test(uri)) img.setAttribute('src', uri);
+    } catch (e) { /* 대체 텍스트를 그대로 둔다 */ }
+  }));
+}
+
+// 목차의 #링크를 누르면 README 창 안에서 해당 제목으로 스크롤한다 (창마다 한 번만 연결).
+function bindReadmeAnchors(box) {
+  if (!box || box._readmeAnchorsBound) return;
+  box._readmeAnchorsBound = true;
+  box.addEventListener('click', e => {
+    const a = e.target.closest ? e.target.closest('a[href^="#"]') : null;
+    if (!a || !box.contains(a)) return;
+    e.preventDefault();
+    let slug = a.getAttribute('href').slice(1);
+    try { slug = decodeURIComponent(slug); } catch (err) { /* 그대로 쓴다 */ }
+    const heading = Array.from(box.querySelectorAll(README_HEADINGS))
+      .find(h => h.getAttribute('data-readme-anchor') === slug);
+    if (heading) heading.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  });
 }
 
 // repo_type('plugin'/'integration')에 따라 설치 완료 후 적용 방법이 다르다.
@@ -1444,8 +1579,11 @@ async function openReadmeModal(repoUrl, name, branch) {
       service_data: branch ? { repo: repoUrl, branch } : { repo: repoUrl }, return_response: true,
     });
     if (res.error) throw new Error(res.error.message || '조회 실패');
-    const content = ((res.result && res.result.response) || res.response || res.result || {}).content || 'README 내용이 없습니다.';
-    $el('readmeContent').innerHTML = renderMarkdownSafe(content);
+    const content = ((res.result && res.result.response) || res.response || res.result || {}).content || README_MISSING_TEXT;
+    const box = $el('readmeContent');
+    box.innerHTML = renderMarkdownSafe(content);
+    bindReadmeAnchors(box);
+    loadReadmeImages(repoUrl, decorateReadme(box, repoUrl, branch));
   } catch (err) {
     $el('readmeContent').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>' + esc(err.message) + '</p></div>';
   }

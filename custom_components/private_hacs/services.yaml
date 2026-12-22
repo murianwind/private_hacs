@@ -182,6 +182,31 @@ get_readme:
       selector:
         text:
 
+get_readme_image:
+  name: "README 그림 조회"
+  description: "README에 들어 있는 저장소 안 그림을 조회합니다 (패널 내부용)."
+  fields:
+    repo:
+      name: "저장소"
+      required: true
+      example: "your-org/your-integration"
+      selector:
+        text:
+    branch:
+      name: "브랜치"
+      description: "비우면 저장소 기본 브랜치에서 조회합니다."
+      required: false
+      example: "main"
+      selector:
+        text:
+    path:
+      name: "그림 경로"
+      description: "저장소 루트 기준 그림 경로 (png, jpg, jpeg, gif, webp, svg)."
+      required: true
+      example: "docs/header.png"
+      selector:
+        text:
+
 get_releases:
   name: "릴리즈 목록 조회"
   description: "저장소의 릴리즈 목록을 조회합니다 (패널 내부용)."
