@@ -152,6 +152,7 @@ get_readme:
         text:
     branch:
       name: "브랜치"
+      description: "비우면 저장소 기본 브랜치의 README를 조회합니다."
       required: false
       example: "main"
       selector:

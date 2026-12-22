@@ -122,7 +122,7 @@ class TestPanelActionsUseDataAttributes:
         out = _render_row(_repo())
 
         readme = [a for a in out["attrs"] if a.get("data-act") == "openReadmeModal"]
-        assert readme and json.loads(readme[0]["data-args"]) == ["owner/repo", EVIL]
+        assert readme and json.loads(readme[0]["data-args"]) == ["owner/repo", EVIL, EVIL]  # 저장소, 이름, 브랜치
         assert any(a.get("data-act") == "openRepoPage" for a in out["attrs"])
 
     def test_given_panel__when_scanned__then_no_inline_handler_uses_esc_value(self):

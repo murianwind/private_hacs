@@ -643,28 +643,50 @@ async function getAuthToken() {
   if (typeof window.__privateHacsGetToken === 'function') return window.__privateHacsGetToken();
   return Promise.reject(new Error('패널이 올바르게 로드되지 않았습니다.'));
 }
-let ws = null, msgId = 1;
+let ws = null, msgId = 1, wsConnecting = null;
 const pendingRequests = {};
 
-async function connectWS() {
-  const token = await getAuthToken();
-  return new Promise((resolve, reject) => {
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(proto + '://' + location.host + '/api/websocket');
-    ws.onmessage = (event) => {
-      const msg = JSON.parse(event.data);
-      if (msg.type === 'auth_required') ws.send(JSON.stringify({ type: 'auth', access_token: token }));
-      else if (msg.type === 'auth_ok') resolve();
-      else if (msg.type === 'auth_invalid') reject(new Error('HA 인증 실패'));
-      else if (msg.id && pendingRequests[msg.id]) { pendingRequests[msg.id](msg); delete pendingRequests[msg.id]; }
-    };
-    ws.onerror = () => reject(new Error('WebSocket 연결 오류'));
-  });
+// HA WebSocket에 연결하고 인증까지 마친다. ws에는 인증이 끝난 소켓만 넣으므로 wsSend는
+// 인증 전에 명령을 보내지 않는다. 연결 중에 들어온 호출은 같은 연결을 기다리고(동시에 여러
+// 요청이 와도 소켓은 하나), 이미 인증된 연결이 열려 있으면 그대로 쓴다.
+function connectWS() {
+  if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve();
+  if (wsConnecting) return wsConnecting;
+  wsConnecting = (async () => {
+    const token = await getAuthToken();
+    await new Promise((resolve, reject) => {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const socket = new WebSocket(proto + '://' + location.host + '/api/websocket');
+      socket.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'auth_required') socket.send(JSON.stringify({ type: 'auth', access_token: token }));
+        else if (msg.type === 'auth_ok') { ws = socket; resolve(); }
+        else if (msg.type === 'auth_invalid') reject(new Error('HA 인증 실패'));
+        else if (msg.id && pendingRequests[msg.id]) { pendingRequests[msg.id].resolve(msg); delete pendingRequests[msg.id]; }
+      };
+      socket.onerror = () => reject(new Error('WebSocket 연결 오류'));
+      // 연결이 끊기면(HA 재시작, 네트워크 단절) 응답이 오지 않으므로 기다리던 요청을 모두
+      // 오류로 끝낸다. 그래야 호출한 쪽의 처리 중 상태와 버튼이 풀린다. 다음 요청은 새로 연결한다.
+      socket.onclose = () => {
+        reject(new Error('WebSocket 연결이 끊겼습니다.'));
+        if (ws !== socket) return;
+        ws = null;
+        for (const id of Object.keys(pendingRequests)) {
+          pendingRequests[id].reject(new Error('Home Assistant와의 연결이 끊겼습니다. 잠시 후 다시 시도하세요.'));
+          delete pendingRequests[id];
+        }
+      };
+    });
+  })();
+  const clear = () => { wsConnecting = null; };
+  wsConnecting.then(clear, clear);
+  return wsConnecting;
 }
-function wsSend(msg) {
-  return new Promise(resolve => {
+async function wsSend(msg) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) await connectWS();
+  return new Promise((resolve, reject) => {
     const id = msgId++;
-    pendingRequests[id] = resolve;
+    pendingRequests[id] = { resolve, reject };
     ws.send(JSON.stringify({ ...msg, id }));
   });
 }
@@ -795,7 +817,7 @@ function renderRepos() {
   const grid = $el('repoGrid');
 
   const filtered = repos.filter(r => {
-    const matchQ = !q || r.name.toLowerCase().includes(q) || r.component_id.includes(q) || r.branch.includes(q);
+    const matchQ = repoMatchesQuery(r, q);
     const matchTab =
       activeTab === 'installed' ? (r.active && r.is_installed) :
       activeTab === 'updates'   ? (r.active && r.has_update) :
@@ -819,6 +841,12 @@ function renderRepos() {
   grid.innerHTML = Array.from(groupMap.entries()).map(([cid, branches]) => groupHTML(cid, branches)).join('');
 }
 
+// 검색어(소문자)가 이름·component_id·브랜치 중 하나에 들어 있는지. 셋 다 대소문자를 구분하지 않는다.
+function repoMatchesQuery(r, q) {
+  if (!q) return true;
+  return [r.name, r.component_id, r.branch].some(v => String(v || '').toLowerCase().includes(q));
+}
+
 function groupHTML(componentId, branches) {
   const first = branches[0];
   const hasAnyUpdate = branches.some(b => b.active && b.has_update);
@@ -826,8 +854,10 @@ function groupHTML(componentId, branches) {
     ? '<img src="/private_hacs_icons/' + esc(componentId) + '/brand/icon.png" onerror="this.outerHTML=\'🧩\'">'
     : '🧩';
   const repoClick = first.repo_url ? actAttrs('openRepoPage', first.repo_url) + ' style="cursor:pointer"' : '';
+  // README는 등록된 브랜치(활성 브랜치가 있으면 그 브랜치)의 것을 보여 준다.
+  const readmeBranch = (branches.find(b => b.active) || first).branch;
   const readmeLink = first.repo_url
-    ? '<a href="javascript:void(0)" ' + actAttrs('openReadmeModal', first.repo_url, first.name) + ' class="readme-link" title="README 보기">README</a>'
+    ? '<a href="javascript:void(0)" ' + actAttrs('openReadmeModal', first.repo_url, first.name, readmeBranch) + ' class="readme-link" title="README 보기">README</a>'
     : '';
   const repoTypeLabel = first.repo_type === 'plugin' ? '대시보드' : '통합구성요소';
   const branchRows = branches.map(r => branchRowHTML(r)).join('');
@@ -1180,15 +1210,26 @@ async function uninstall(componentId, branch, name) {
     });
 }
 
+// 등록 해제 확인창 문구. 서버(_do_remove_repo)는 활성 브랜치를 해제할 때 남는 브랜치가
+// 정확히 하나면 그 브랜치를 자동으로 활성화하므로, 남는 브랜치 수에 맞게 안내한다.
+function removeRepoConfirmMessage(name, branch, isActive, siblings) {
+  let msg = name + ' (' + branch + ') 브랜치를 Private HACS에서 제거하시겠습니까?\n\n설치된 파일은 자동으로 삭제되지 않습니다.';
+  if (!isActive) return msg;
+  if (siblings.length === 1) {
+    msg += '\n\n⚠️ 현재 활성화된 브랜치입니다.\n등록 해제 후 남은 ' + siblings[0] + ' 브랜치가 자동으로 활성화됩니다.';
+  } else if (siblings.length > 1) {
+    msg += '\n\n⚠️ 현재 활성화된 브랜치입니다.\n등록 해제 후 남은 브랜치 중 하나를 직접 활성화해야 합니다.';
+  } else {
+    msg += '\n\n⚠️ 현재 활성화된 브랜치이며 다른 등록된 브랜치가 없습니다.\n등록 해제 후 활성 브랜치가 없는 상태가 됩니다.';
+  }
+  return msg;
+}
+
 async function removeRepo(componentId, branch, name) {
   const r = repos.find(r => r.component_id === componentId && r.branch === branch);
   const isActive = r && r.active;
-  const siblings = repos.filter(r => r.component_id === componentId && r.branch !== branch);
-  const hasSiblings = siblings.length > 0;
-
-  let confirmMsg = name + ' (' + branch + ') 브랜치를 Private HACS에서 제거하시겠습니까?\n\n설치된 파일은 자동으로 삭제되지 않습니다.';
-  if (isActive && hasSiblings) confirmMsg += '\n\n⚠️ 현재 활성화된 브랜치입니다.\n등록 해제 후 다른 브랜치를 직접 활성화해야 합니다.';
-  else if (isActive && !hasSiblings) confirmMsg += '\n\n⚠️ 현재 활성화된 브랜치이며 다른 등록된 브랜치가 없습니다.\n등록 해제 후 활성 브랜치가 없는 상태가 됩니다.';
+  const siblings = repos.filter(r => r.component_id === componentId && r.branch !== branch).map(r => r.branch);
+  const confirmMsg = removeRepoConfirmMessage(name, branch, isActive, siblings);
 
   showConfirm('저장소 등록 해제', confirmMsg,
     async () => {
@@ -1393,14 +1434,14 @@ function closeBranchChangeModal() {
 }
 
 // ── README 모달 ──
-async function openReadmeModal(repoUrl, name) {
+async function openReadmeModal(repoUrl, name, branch) {
   $el('readmeTitle').textContent = name;
   $el('readmeContent').innerHTML = '<div class="loading"><div class="spinner"></div><div>README 불러오는 중...</div></div>';
   $el('readmeModal').classList.add('open');
   try {
     const res = await wsSend({
       type: 'call_service', domain: 'private_hacs', service: 'get_readme',
-      service_data: { repo: repoUrl }, return_response: true,
+      service_data: branch ? { repo: repoUrl, branch } : { repo: repoUrl }, return_response: true,
     });
     if (res.error) throw new Error(res.error.message || '조회 실패');
     const content = ((res.result && res.result.response) || res.response || res.result || {}).content || 'README 내용이 없습니다.';

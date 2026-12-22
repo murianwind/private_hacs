@@ -99,10 +99,11 @@ _SCHEMA_CHANGE_BRANCH = vol.Schema(
     }
 )
 _SCHEMA_GET_REPO_INFO = vol.Schema({vol.Required("repo"): valid_repo})
+# branch가 없으면 저장소 기본 브랜치의 README를 조회한다 (main을 강제하지 않음).
 _SCHEMA_GET_README    = vol.Schema(
     {
         vol.Required("repo"): valid_repo,
-        vol.Optional("branch", default="main"): valid_ref,
+        vol.Optional("branch"): valid_ref,
     }
 )
 _SCHEMA_GET_RELEASES = vol.Schema(
@@ -147,7 +148,7 @@ def async_register_services(hass: HomeAssistant) -> None:
         return await _do_get_repo_info(hass, call.data["repo"])
 
     async def handle_get_readme(call: ServiceCall) -> ServiceResponse:
-        return await _do_get_readme(hass, call.data["repo"], call.data.get("branch", "main"))
+        return await _do_get_readme(hass, call.data["repo"], call.data.get("branch"))
 
     async def handle_get_releases(call: ServiceCall) -> ServiceResponse:
         return await _do_get_releases(hass, call.data["component_id"], call.data["branch"])
@@ -974,7 +975,7 @@ async def _do_get_repo_info(hass: HomeAssistant, repo: str) -> ServiceResponse:
     }
 
 
-async def _do_get_readme(hass: HomeAssistant, repo: str, branch: str) -> ServiceResponse:
+async def _do_get_readme(hass: HomeAssistant, repo: str, branch: str | None) -> ServiceResponse:
     ed = _require_entry_data(hass)
     github = ed["github"]
     try:
