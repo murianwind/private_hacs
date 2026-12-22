@@ -102,15 +102,15 @@ async def test_get_readme__given_no_readme__when_called__then_returns_none():
 
 
 @pytest.mark.asyncio
-async def test_get_readme__given_auth_error__when_called__then_returns_none_and_logs():
+async def test_get_readme__given_auth_error__when_called__then_raises():
     """
     Given: 인증 실패 (401)
     When:  get_readme 호출
-    Then:  None 반환 (예외 없이)
+    Then:  'README 없음'과 구분되도록 인증 오류를 던진다 (점검 이슈 #77)
     """
     client = _make_client([(401, {})])
-    result = await client.get_readme("Murianwind/private_hacs", "main")
-    assert result is None
+    with pytest.raises(GitHubAuthError):
+        await client.get_readme("Murianwind/private_hacs", "main")
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -152,15 +152,15 @@ async def test_get_releases__given_no_releases__when_called__then_returns_empty(
 
 
 @pytest.mark.asyncio
-async def test_get_releases__given_auth_error__when_called__then_returns_empty():
+async def test_get_releases__given_auth_error__when_called__then_raises():
     """
     Given: 인증 실패 (401)
     When:  get_releases 호출
-    Then:  빈 목록 반환 (get_releases는 예외 없이 빈 목록 반환)
+    Then:  '릴리즈가 없습니다'와 구분되도록 인증 오류를 던진다 (점검 이슈 #83)
     """
     client = _make_client([(401, {})])
-    result = await client.get_releases("Murianwind/private_hacs")
-    assert result == []
+    with pytest.raises(GitHubAuthError):
+        await client.get_releases("Murianwind/private_hacs")
 
 
 # ══════════════════════════════════════════════════════════════════════

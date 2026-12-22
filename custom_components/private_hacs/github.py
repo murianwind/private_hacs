@@ -38,6 +38,35 @@ _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # 비정상 종료로 남은 설치 스테이징/백업 디렉터리를 정리하는 기준(초)
 _STALE_STAGING_SECONDS = 3600
 
+# 목록 조회 페이지 상한 (페이지당 100개). 무한히 이어지는 Link 헤더에도 멈추게 한다.
+_MAX_BRANCH_PAGES = 10
+# 이 브랜치의 릴리즈를 찾을 때 볼 릴리즈 목록 페이지 수 (최근 500개)
+_MAX_RELEASE_PAGES = 5
+
+_LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
+
+
+def _next_page_url(resp) -> str | None:
+    """Link 헤더의 다음 페이지 주소. GitHub API 주소가 아니면 따르지 않는다(토큰 보호)."""
+    link = resp.headers.get("Link")
+    match = _LINK_NEXT_RE.search(link) if isinstance(link, str) else None
+    if match and match.group(1).startswith(f"{_GITHUB_API}/"):
+        return match.group(1)
+    return None
+
+
+def _api_error(what: str, repo: str, status: int) -> Exception:
+    """HTTP 오류를 서비스가 사용자에게 전할 예외로 바꾼다 (401은 인증 오류)."""
+    if status == 401:
+        return GitHubAuthError(
+            "GitHub 토큰이 만료되었거나 유효하지 않습니다. 토큰을 재설정해주세요."
+        )
+    if status == 403:
+        return GitHubApiError(
+            f"{repo} {what} 실패(HTTP 403): 접근이 거부됐거나 호출 한도를 넘었습니다. 토큰 권한을 확인하세요."
+        )
+    return GitHubApiError(f"{repo} {what} 실패(HTTP {status}). 잠시 후 다시 시도하세요.")
+
 
 def _repo(repo: str) -> str:
     """URL에 넣기 전에 'owner/name' 형식을 확인한다 (토큰이 엉뚱한 엔드포인트로 가지 않게)."""
@@ -91,13 +120,22 @@ class GitHubClient:
             return None
 
     async def get_branches(self, repo: str) -> list[str]:
-        """Return list of branch names for the repo."""
-        url = f"{_GITHUB_API}/repos/{_repo(repo)}/branches?per_page=100"
-        async with self._session.get(url, headers=self._headers()) as resp:
-            if resp.status != 200:
-                return []
-            data = await resp.json()
-            return [b["name"] for b in data if isinstance(b, dict) and "name" in b]
+        """저장소의 브랜치 이름 목록. 100개가 넘으면 Link 헤더를 따라 다음 페이지도 가져옵니다.
+
+        조회가 실패하면 그때까지 모은 목록을 돌려준다 (첫 페이지 실패면 빈 목록).
+        """
+        names: list[str] = []
+        url: str | None = f"{_GITHUB_API}/repos/{_repo(repo)}/branches?per_page=100"
+        for _ in range(_MAX_BRANCH_PAGES):
+            async with self._session.get(url, headers=self._headers()) as resp:
+                if resp.status != 200:
+                    break
+                data = await resp.json()
+                names.extend(b["name"] for b in data if isinstance(b, dict) and "name" in b)
+                url = _next_page_url(resp)
+            if not url:
+                break
+        return names
 
     async def get_contents(self, repo: str, path: str = "") -> list | dict | None:
         url = f"{_GITHUB_API}/repos/{_repo(repo)}/contents/{ref_path(path) if path else ''}"
@@ -203,28 +241,38 @@ class GitHubClient:
             for rel_path, sha in remote_files.items()
         )
 
-    async def get_readme(self, repo: str, branch: str = "main") -> str | None:
-        """Fetch README content (decoded from base64)."""
-        url = f"{_GITHUB_API}/repos/{_repo(repo)}/readme?ref={ref_query(branch)}"
+    async def get_readme(self, repo: str, branch: str | None = None) -> str | None:
+        """README 내용(base64 디코딩)을 돌려줍니다.
+
+        branch가 없으면 ref 없이 저장소 기본 브랜치의 README를 조회한다. README가 없으면(404)
+        None이고, 인증·권한·서버 오류는 '내용 없음'과 구분되도록 예외로 알린다.
+        """
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/readme"
+        if branch:
+            url += f"?ref={ref_query(branch)}"
         async with self._session.get(url, headers=self._headers()) as resp:
-            if resp.status == 200:
-                data = await resp.json()
-                if data.get("encoding") == "base64":
-                    return base64.b64decode(data["content"]).decode("utf-8")
-            elif resp.status == 401:
-                _LOGGER.warning("get_readme %s — 인증 실패(401). 토큰을 확인하세요.", repo)
-            elif resp.status == 403:
-                _LOGGER.warning("get_readme %s — 접근 거부(403). 토큰 권한을 확인하세요.", repo)
-            elif resp.status != 404:
-                _LOGGER.debug("get_readme %s → %s", repo, resp.status)
+            if resp.status == 404:
+                return None
+            if resp.status != 200:
+                raise _api_error("README 조회", repo, resp.status)
+            data = await resp.json()
+            if data.get("encoding") == "base64":
+                return base64.b64decode(data["content"]).decode("utf-8")
             return None
 
     async def get_releases(self, repo: str, max_count: int = 10) -> list[dict]:
-        """Return up to max_count releases (tag_name, name, published_at, html_url)."""
+        """최근 릴리즈(최대 max_count개, 초안 제외)를 돌려줍니다.
+
+        릴리즈 목록이 없으면(404) 빈 목록이고, 인증·권한·호출 한도·서버 오류는 '릴리즈가
+        없습니다'로 잘못 안내하지 않도록 예외로 알린다. 초안(draft)은 태그가 아직 없어
+        설치할 수 없으므로 뺀다.
+        """
         url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page={max_count}"
         async with self._session.get(url, headers=self._headers()) as resp:
-            if resp.status != 200:
+            if resp.status == 404:
                 return []
+            if resp.status != 200:
+                raise _api_error("릴리즈 목록 조회", repo, resp.status)
             releases = await resp.json()
             return [
                 {
@@ -236,7 +284,7 @@ class GitHubClient:
                     "target_commitish": r.get("target_commitish"),
                 }
                 for r in releases
-                if isinstance(r, dict)
+                if isinstance(r, dict) and not r.get("draft")
             ]
 
     # ------------------------------------------------------------------
@@ -339,18 +387,22 @@ class GitHubClient:
                 raise GitHubAuthError("GitHub 토큰이 유효하지 않습니다. 토큰을 재설정해주세요.")
 
         try:
-            # 1. Release — 현재 브랜치를 타겟으로 하는 최신 릴리즈 필터링
-            url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page=20"
-            async with self._session.get(url, headers=self._headers()) as resp:
-                _check_auth(resp.status)
-                if resp.status == 403:
-                    _LOGGER.warning("resolve_latest %s — Rate Limit 또는 접근 거부(403).", repo)
-                    return None
-                if resp.status not in (200, 404):
-                    # 호출 한도(429)·서버 오류(5xx): 태그로 넘어가면 첫 태그가 최신으로 잘못 골리므로 멈춘다
-                    _LOGGER.warning("resolve_latest %s — 릴리즈 목록 조회 실패(%s).", repo, resp.status)
-                    return None
-                if resp.status == 200:
+            # 1. Release — 현재 브랜치를 타겟으로 하는 최신 릴리즈 필터링.
+            # 다른 브랜치 릴리즈가 많이 쌓여 첫 페이지에 이 브랜치 릴리즈가 없을 수 있으므로
+            # 정해진 페이지 수까지 다음 페이지를 본다.
+            url: str | None = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page=100"
+            for page in range(_MAX_RELEASE_PAGES):
+                async with self._session.get(url, headers=self._headers()) as resp:
+                    _check_auth(resp.status)
+                    if resp.status == 403:
+                        _LOGGER.warning("resolve_latest %s — Rate Limit 또는 접근 거부(403).", repo)
+                        return None
+                    if resp.status == 404 and page == 0:
+                        break  # 릴리즈 기능을 쓰지 않는 저장소 → 태그로
+                    if resp.status != 200:
+                        # 호출 한도(429)·서버 오류(5xx): 태그로 넘어가면 첫 태그가 최신으로 잘못 골리므로 멈춘다
+                        _LOGGER.warning("resolve_latest %s — 릴리즈 목록 조회 실패(%s).", repo, resp.status)
+                        return None
                     releases = await resp.json()
                     data = await self._pick_branch_release(repo, releases, branch)
                     if data is not None:
@@ -363,6 +415,9 @@ class GitHubClient:
                             "commit_sha": None,
                             "remote_manifest_version": None,
                         }
+                    url = _next_page_url(resp)
+                if not url:
+                    break
 
             # 2. Tag (브랜치 무관)
             url = f"{_GITHUB_API}/repos/{_repo(repo)}/tags"
@@ -427,7 +482,8 @@ class GitHubClient:
         릴리즈로 봅니다. 다른 브랜치는 그 커밋을 이력에 품고 있어도 고르지 않습니다(그 브랜치의 코드가 아님).
         """
         for release in releases:
-            if not isinstance(release, dict):
+            # 초안(draft)은 태그가 아직 없어 다운로드할 수 없으므로 최신으로 고르지 않는다.
+            if not isinstance(release, dict) or release.get("draft"):
                 continue
             target = release.get("target_commitish")
             if target == branch:
