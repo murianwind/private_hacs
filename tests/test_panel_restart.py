@@ -51,13 +51,13 @@ class TestDisconnectError:
         assert _node(script) == {"disconnected": True}
 
 
-def _restart(call_error: str | None, wait_ok: bool):
+def _restart(call_error: str | None, wait_result: str):
     """restartHomeAssistant를 실행하고 안내(toast)와 목록 새로고침 여부를 돌려준다."""
     script = "\n".join([
         _panel_function(HTML, "disconnectedError"),
         _panel_function(HTML, "restartHomeAssistant"),
         """
-        const [callError, waitOk] = JSON.parse(process.argv[1]);
+        const [callError, waitResult] = JSON.parse(process.argv[1]);
         const toasts = []; let reloaded = false, waited = false;
         function toast(msg, type) { toasts.push([type, msg]); }
         async function callService() {
@@ -65,12 +65,12 @@ def _restart(call_error: str | None, wait_ok: bool):
           if (callError) throw new Error(callError);
           return { success: true };
         }
-        async function waitForRestart() { waited = true; return waitOk; }
+        async function waitForRestart() { waited = true; return waitResult; }
         async function loadData() { reloaded = true; }
         restartHomeAssistant().then(() => console.log(JSON.stringify({ toasts, reloaded, waited })));
         """,
     ])
-    return _node(script, json.dumps([call_error, wait_ok]))
+    return _node(script, json.dumps([call_error, wait_result]))
 
 
 RESTARTING = "Home Assistant를 재시작하는 중입니다. 다시 연결되면 목록을 새로 불러옵니다."
@@ -85,8 +85,20 @@ class TestRestartHomeAssistant:
         When:  HA에 다시 연결된다
         Then:  실패가 아니라 '재시작 중' 안내 뒤 '다시 시작됐습니다'를 띄우고 목록을 새로 불러온다
         """
-        out = _restart(call_error, True)
+        out = _restart(call_error, "restarted")
         assert out["toasts"] == [["info", RESTARTING], ["success", "Home Assistant가 다시 시작됐습니다."]]
+        assert out["reloaded"] is True
+
+    def test_given_restart_not_observed__when_reconnected__then_unconfirmed_guidance(self):
+        """
+        Given: 재시작 요청 중 연결이 끊겼지만, 다시 연결할 때까지 HA가 내려가거나 시작 중인 것을 보지 못함
+               (요청이 HA에 닿기 전에 네트워크가 끊긴 경우일 수 있다)
+        When:  다시 연결된다
+        Then:  '다시 시작됐습니다'로 단정하지 않고 확인을 권한 뒤 목록을 새로 불러온다
+        """
+        out = _restart("disconnected", "unconfirmed")
+        assert out["toasts"] == [["info", RESTARTING],
+                                 ["info", "다시 연결됐습니다. 재시작됐는지 확인해 주세요."]]
         assert out["reloaded"] is True
 
     def test_given_restart_started__when_not_reconnected_in_time__then_refresh_guidance(self):
@@ -95,7 +107,7 @@ class TestRestartHomeAssistant:
         When:  기다리는 시간(5분) 안에 다시 연결되지 않는다
         Then:  '재시작 중' 안내 뒤 새로고침 안내를 띄우고 목록은 그대로 둔다
         """
-        out = _restart("disconnected", False)
+        out = _restart("disconnected", "timeout")
         assert out["toasts"] == [["info", RESTARTING],
                                  ["warning", "아직 다시 연결되지 않았습니다. 잠시 후 새로고침해 주세요."]]
         assert out["reloaded"] is False
@@ -106,7 +118,7 @@ class TestRestartHomeAssistant:
         When:  재시작을 요청한다
         Then:  지금처럼 실패로 안내하고 다시 연결을 기다리지 않는다
         """
-        out = _restart("권한이 없습니다", True)
+        out = _restart("권한이 없습니다", "restarted")
         assert out["toasts"] == [["error", "재시작 실패: 권한이 없습니다"]]
         assert out["waited"] is False and out["reloaded"] is False
 
@@ -147,10 +159,10 @@ class TestWaitForRestart:
         """
         Given: 연결이 두 번 실패한 뒤 붙고, HA 상태가 STARTING 다음 RUNNING
         When:  재시작을 기다린다
-        Then:  5초 간격으로 다시 연결하고, HA가 RUNNING이 된 뒤에 true를 돌려준다
+        Then:  5초 간격으로 다시 연결하고, HA가 RUNNING이 된 뒤에 'restarted'를 돌려준다
         """
         out = _wait(2, ["STARTING", "RUNNING"])
-        assert out["ok"] is True
+        assert out["ok"] == "restarted"
         assert out["attempts"] == 3
         assert out["elapsed"] == 4 * 5000
 
@@ -158,18 +170,47 @@ class TestWaitForRestart:
         """
         Given: 계속 연결되지 않음
         When:  재시작을 기다린다
-        Then:  5분이 지나면 false를 돌려준다
+        Then:  5분이 지나면 'timeout'을 돌려준다
         """
         out = _wait(10**6, ["RUNNING"])
-        assert out["ok"] is False
+        assert out["ok"] == "timeout"
         assert out["elapsed"] >= 5 * 60 * 1000
 
     def test_given_socket_still_open_after_reply__when_waiting__then_waits_for_close_first(self):
         """
         Given: HA가 재시작 응답을 먼저 보내 연결이 아직 열려 있음(두 번 확인한 뒤 끊김)
         When:  재시작을 기다린다
-        Then:  열린 연결을 '다시 시작됨'으로 보지 않고, 끊긴 뒤 다시 연결해서 true를 돌려준다
+        Then:  열린 연결을 '다시 시작됨'으로 보지 않고, 끊긴 뒤 다시 연결한다. 바로 RUNNING이면
+               내려간 것을 보지 못했으므로 'unconfirmed'를 돌려준다
         """
         out = _wait(0, ["RUNNING"], close_after_checks=2)
-        assert out["ok"] is True
+        assert out["ok"] == "unconfirmed"
         assert out["attempts"] == 1
+
+    def test_given_socket_never_closes__when_waiting__then_timeout_without_reconnecting(self):
+        """
+        Given: 연결이 계속 열려 있음 (재시작이 시작되지 않음)
+        When:  재시작을 기다린다
+        Then:  5분 뒤 'timeout'을 돌려주고 다시 연결을 시도하지 않는다
+        """
+        out = _wait(0, ["RUNNING"], close_after_checks=10**9)
+        assert out == {"ok": "timeout", "attempts": 0, "elapsed": 5 * 60 * 1000}
+
+    def test_given_ha_stays_starting__when_waiting__then_timeout(self):
+        """
+        Given: 다시 연결은 되지만 HA가 계속 STARTING
+        When:  재시작을 기다린다
+        Then:  5분 뒤 'timeout'을 돌려준다
+        """
+        out = _wait(0, ["STARTING"])
+        assert out["ok"] == "timeout"
+        assert out["elapsed"] >= 5 * 60 * 1000
+
+    def test_given_reconnected_running_without_down__when_waiting__then_unconfirmed(self):
+        """
+        Given: 끊긴 뒤 첫 시도에 바로 연결되고 HA가 RUNNING (내려가거나 시작 중인 것을 보지 못함)
+        When:  재시작을 기다린다
+        Then:  'unconfirmed'를 돌려준다
+        """
+        out = _wait(0, ["RUNNING"])
+        assert out["ok"] == "unconfirmed"
