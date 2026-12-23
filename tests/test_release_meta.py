@@ -347,11 +347,11 @@ def test_given_release_workflow__when_read__then_permissions_are_minimal():
     """
     Given: 릴리스 워크플로
     When:  권한을 읽음
-    Then:  기본 권한은 없고, 릴리스 작업만 contents: write를 가짐
+    Then:  기본 권한은 없고, 릴리스 작업만 contents: write와 검사 읽기(checks: read, 시험 HA 버전)를 가짐
     """
     data = _workflow()
     assert data["permissions"] == {}
-    assert data["jobs"]["release"]["permissions"] == {"contents": "write"}
+    assert data["jobs"]["release"]["permissions"] == {"contents": "write", "checks": "read"}
 
 
 def test_given_release_workflow__when_inputs_read__then_bump_is_choice_defaulting_to_patch():
@@ -475,6 +475,8 @@ def test_given_changes_since_last_release__when_check_step_runs__then_stops_with
         manifest_file = tmp_path / MANIFEST_PATH
         manifest_file.parent.mkdir(parents=True)
         manifest_file.write_text(json.dumps(current_manifest, indent=2), encoding="utf-8")
+    # hacs.json은 지난 릴리스와 같다(바뀌는 경우는 test_release_min_ha.py가 확인)
+    (tmp_path / "hacs.json").write_text('{"name": "Private Marketplace"}', encoding="utf-8")
     compare = json.dumps({"files": [{"filename": f} for f in (changed_files or [])]})
     prev_manifest = json.dumps(_PREV_MANIFEST)
     # gh api ... --jq FILTER 의 FILTER는 진짜 jq로 돌려 실제 필터를 확인한다.
@@ -484,13 +486,14 @@ filter=""; while [ $# -gt 0 ]; do [ "$1" = "--jq" ] && filter="$2"; shift; done
 case "$args" in
   *"/compare/{prev_tag}...{'a' * 40}"*) printf '%s' {shlex.quote(compare)} | jq -r "$filter" ;;
   *"/contents/{MANIFEST_PATH}?ref={prev_tag}"*) printf '%s' {shlex.quote(prev_manifest)} ;;
+  *"/contents/hacs.json?ref={prev_tag}"*) printf '%s' '{{"name": "Private Marketplace"}}' ;;
   *) echo "unexpected: $args" >&2; exit 1 ;;
 esac"""
     result = _run_step(
         tmp_path,
         "Stop if there are no new changes since the last release",
         gh_body=gh_body,
-        env={"PREV_TAG": prev_tag, "SHA": "a" * 40, "MANIFEST": MANIFEST_PATH},
+        env={"PREV_TAG": prev_tag, "SHA": "a" * 40, "MANIFEST": MANIFEST_PATH, "HACS_JSON": "hacs.json"},
     )
     assert result.returncode == expected_exit, result.stderr
     assert ("::error::" in result.stdout) == (expected_exit == 1)
@@ -500,12 +503,14 @@ def test_given_built_manifest__when_version_commit_step_runs__then_commits_manif
     """
     Given: 버전을 올린 manifest.json, 실행한 커밋 SHA
     When:  버전 커밋 만들기 단계를 가짜 gh로 실행
-    Then:  실행한 커밋의 트리 위에 manifest.json만 바꾼 트리를 만들고, 실행한 커밋을 부모로 한 커밋 SHA를 출력함
+    Then:  실행한 커밋의 트리 위에 manifest.json과 hacs.json만 바꾼 트리를 만들고, 실행한 커밋을 부모로 한 커밋 SHA를 출력함
     """
     monkeypatch.chdir(tmp_path)
     manifest_file = tmp_path / MANIFEST_PATH
     manifest_file.parent.mkdir(parents=True)
     manifest_file.write_text('{\n  "version": "3.0.6"\n}\n', encoding="utf-8")
+    hacs_file = tmp_path / "hacs.json"
+    hacs_file.write_text('{\n  "name": "Private Marketplace",\n  "homeassistant": "2026.12.0"\n}\n', encoding="utf-8")
     run_sha = "a" * 40
     gh_body = f"""
 case "$*" in
@@ -519,17 +524,20 @@ esac"""
         tmp_path,
         "Create the version commit",
         gh_body=gh_body,
-        env={"SHA": run_sha, "VERSION": "3.0.6", "MANIFEST": MANIFEST_PATH, "GITHUB_OUTPUT": str(output)},
+        env={"SHA": run_sha, "VERSION": "3.0.6", "MANIFEST": MANIFEST_PATH, "HACS_JSON": "hacs.json",
+             "GITHUB_OUTPUT": str(output)},
     )
 
     assert result.returncode == 0, result.stderr
     tree = json.loads((tmp_path / "sent-tree.json").read_text(encoding="utf-8"))
     assert tree == {
         "base_tree": "base-tree-sha",
-        "tree": [{
-            "path": MANIFEST_PATH, "mode": "100644", "type": "blob",
-            "content": manifest_file.read_text(encoding="utf-8"),
-        }],
+        "tree": [
+            {"path": MANIFEST_PATH, "mode": "100644", "type": "blob",
+             "content": manifest_file.read_text(encoding="utf-8")},
+            {"path": "hacs.json", "mode": "100644", "type": "blob",
+             "content": hacs_file.read_text(encoding="utf-8")},
+        ],
     }
     commit = json.loads((tmp_path / "sent-commit.json").read_text(encoding="utf-8"))
     assert commit == {"message": "chore: 버전 3.0.6", "tree": "new-tree-sha", "parents": [run_sha]}
