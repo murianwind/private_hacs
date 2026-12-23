@@ -169,6 +169,7 @@ class TestWebSocketReconnect:
         """
         script = "\n".join([
             "let ws = null, msgId = 1, wsConnecting = null; const pendingRequests = {};",
+            _panel_function(HTML, "disconnectedError"),
             _panel_function(HTML, "connectWS"),
             _panel_function(HTML, "wsSend"),
             self._HARNESS,
@@ -199,6 +200,7 @@ class TestWebSocketReconnect:
     def _run(self, body: str):
         script = "\n".join([
             "let ws = null, msgId = 1, wsConnecting = null; const pendingRequests = {};",
+            _panel_function(HTML, "disconnectedError"),
             _panel_function(HTML, "connectWS"),
             _panel_function(HTML, "wsSend"),
             self._HARNESS,
