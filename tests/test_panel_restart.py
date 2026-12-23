@@ -166,6 +166,26 @@ class TestWaitForRestart:
         assert out["attempts"] == 3
         assert out["elapsed"] == 4 * 5000
 
+    def test_given_one_connect_failure_then_running__when_waiting__then_restarted(self):
+        """
+        Given: 끊긴 뒤 첫 연결은 실패하고(HA가 내려감), 다음 연결에서 바로 RUNNING
+        When:  재시작을 기다린다
+        Then:  연결 실패를 보았으므로 'restarted'를 돌려준다
+        """
+        out = _wait(1, ["RUNNING"])
+        assert out["ok"] == "restarted"
+        assert out["attempts"] == 2
+
+    def test_given_connected_starting_then_running__when_waiting__then_restarted(self):
+        """
+        Given: 끊긴 뒤 첫 시도에 바로 연결되고, HA 상태가 STARTING 다음 RUNNING
+        When:  재시작을 기다린다
+        Then:  시작 중인 것을 보았으므로 'restarted'를 돌려준다
+        """
+        out = _wait(0, ["STARTING", "RUNNING"])
+        assert out["ok"] == "restarted"
+        assert out["attempts"] == 1
+
     def test_given_ha_never_comes_back__when_waiting__then_false_after_five_minutes(self):
         """
         Given: 계속 연결되지 않음
