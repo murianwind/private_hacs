@@ -1,7 +1,7 @@
 {
   "domain": "private_hacs",
   "name": "Private Marketplace",
-  "version": "3.0.9",
+  "version": "3.1.0",
   "documentation": "https://github.com/Murianwind/private_hacs",
   "issue_tracker": "https://github.com/Murianwind/private_hacs/issues",
   "dependencies": [
