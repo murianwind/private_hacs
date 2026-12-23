@@ -19,6 +19,7 @@ from .const import (
     REPO_TYPE_PLUGIN,
 )
 from .github import GitHubClient
+from .ha_version import is_ha_compatible, parse_min_version
 from .helpers import component_path, hold_mutation_lock, is_valid_component_id
 from .store import RepositoryStore
 
@@ -51,6 +52,15 @@ def make_entry_key(component_id: str, branch: str) -> str:
     return f"{component_id}@{branch}"
 
 
+def min_ha_ref(latest: dict | None) -> str | None:
+    """최소 HA 버전을 읽을 ref. 릴리즈·태그는 태그, 커밋 추적은 최신 커밋(브랜치 이름이 아니라)."""
+    if not latest:
+        return None
+    if latest.get("type") == "branch":
+        return latest.get("commit_sha")
+    return latest.get("download_ref")
+
+
 class PrivateHacsCoordinator(DataUpdateCoordinator):
     """Polls GitHub for the latest version of every registered repository."""
 
@@ -70,6 +80,8 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
         self.repos = repos
         self.github = github
         self.store = store
+        # entry_key → (ref, 최소 HA 버전): 같은 ref의 hacs.json은 한 번만 읽는다
+        self._min_ha_cache: dict[str, tuple[str, str | None]] = {}
 
     async def _async_update_data(self) -> dict[str, dict]:
         # 폴링도 store와 상태를 쓰므로 설치·삭제·저장소 변경과 같은 락 안에서 실행한다.
@@ -167,6 +179,13 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             update_mode = UPDATE_MODE_COMMIT
             self._switch_to_commit_mode(component_id, branch)
 
+        # 최신 버전이 요구하는 HA보다 설치된 HA가 낮으면 업데이트를 띄우지 않는다(설치도 services가 거부).
+        # 비활성 브랜치는 업데이트를 띄우지 않으므로 hacs.json을 읽지 않는다.
+        min_ha_version = await self._fetch_min_ha_version(repo, entry_key, latest) if active else None
+        ha_blocked = not is_ha_compatible(min_ha_version)
+        if ha_blocked:
+            has_update = False
+
         return {
             "entry_key": entry_key,
             "repo": repo,
@@ -184,7 +203,33 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             # 비활성 브랜치도 has_update는 계산 — 패널에서 표시 여부는 active로 판단
             "has_update": has_update if active else False,
             "has_icon": has_icon_cache[component_id],
+            "min_ha_version": min_ha_version,
+            "ha_blocked": ha_blocked,
         }
+
+    async def _fetch_min_ha_version(
+        self, repo: str, entry_key: str, latest: dict | None
+    ) -> str | None:
+        """latest가 가리키는 ref의 hacs.json 최소 HA 버전. 같은 ref는 다시 읽지 않습니다.
+
+        읽지 못하면(일시 오류) 막지 않도록 None을 돌려주고 캐시하지 않아 다음 갱신에서 다시 읽습니다.
+        """
+        ref = min_ha_ref(latest)
+        if ref is None:
+            return None
+        cached = self._min_ha_cache.get(entry_key)
+        if cached is not None and cached[0] == ref:
+            return cached[1]
+        try:
+            raw = await self.github.get_min_ha_version(repo, ref)
+        except ConfigEntryAuthFailed:
+            raise
+        except Exception as err:
+            _LOGGER.debug("%s@%s: hacs.json 최소 HA 버전 조회 실패 — 이번에는 막지 않음: %s", repo, ref, err)
+            return None
+        value = parse_min_version(raw)
+        self._min_ha_cache[entry_key] = (ref, value)
+        return value
 
     async def _check_has_icon(self, component_id: str, repo_type: str) -> bool:
         """통합구성요소의 brand/icon.png 존재 여부.

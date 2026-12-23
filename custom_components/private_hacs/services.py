@@ -9,7 +9,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
@@ -23,6 +23,7 @@ from .const import (
     REPO_TYPES,
 )
 from .coordinator import SKIP_MANIFEST_DETECT, make_entry_key
+from .ha_version import current_ha_version, is_ha_compatible, parse_min_version
 from .helpers import (
     hold_mutation_lock,
     is_valid_component_id,
@@ -500,6 +501,8 @@ async def _do_install(
     download_ref = ref if ref else latest["download_ref"]
     install_version = ref if ref else latest["version"]
 
+    await _ensure_ha_compatible(github, repo, repo_data, ref)
+
     _LOGGER.debug("Installing %s from %s @ %s", entry_key, repo, download_ref)
 
     saved_files: list[str] = []
@@ -563,6 +566,32 @@ async def _do_install(
     # 설치 직후에는 사용자가 결과를 바로 봐야 하므로 즉시 실행되는
     # async_refresh()를 사용한다.
     await coordinator.async_refresh()
+
+
+async def _ensure_ha_compatible(
+    github, repo: str, repo_data: dict, ref: str | None
+) -> None:
+    """설치할 버전이 요구하는 HA보다 설치된 HA가 낮으면 아무것도 바꾸기 전에 거부합니다.
+
+    최신 버전은 코디네이터가 이미 읽은 값을 쓰고, 다른 버전을 고른 경우에만 그 ref의
+    hacs.json을 읽습니다. 읽지 못하면 지금처럼 막지 않습니다.
+    """
+    latest = repo_data.get("latest") or {}
+    if not ref or ref == latest.get("download_ref"):
+        min_version = repo_data.get("min_ha_version")
+    else:
+        try:
+            min_version = parse_min_version(await github.get_min_ha_version(repo, ref))
+        except ConfigEntryAuthFailed:
+            raise
+        except Exception as err:
+            _LOGGER.warning("%s@%s의 최소 HA 버전을 읽지 못해 확인 없이 설치합니다: %s", repo, ref, err)
+            min_version = None
+    if not is_ha_compatible(min_version):
+        raise HomeAssistantError(
+            f"이 버전은 Home Assistant {min_version} 이상이 필요합니다(지금 {current_ha_version()}). "
+            "Home Assistant를 먼저 업데이트하세요."
+        )
 
 
 @_serialized

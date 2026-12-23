@@ -261,6 +261,10 @@ class PrivateHacsUpdateEntity(CoordinatorEntity[PrivateHacsCoordinator], UpdateE
             # 값을 그대로 노출해 패널 UI가 모드 전환 가능 여부를 정확히
             # 판단하도록 한다.
             "has_release_or_tag": latest.get("has_release_or_tag", False),
+            # 최신 버전이 요구하는 최소 HA 버전과, 설치된 HA가 더 낮아 업데이트를 막았는지.
+            # 막히면 has_update가 False라 업데이트 알림은 없고, 패널이 이 값으로 이유를 보여준다.
+            "min_ha_version": self._repo_data.get("min_ha_version"),
+            "ha_blocked": bool(self._repo_data.get("ha_blocked", False)),
         }
 
     async def async_release_notes(self) -> str | None:
