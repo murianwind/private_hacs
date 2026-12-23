@@ -281,6 +281,7 @@
   .badge-installed  { background: rgba(76,175,80,.15);  color: var(--success); }
   .badge-update     { background: rgba(255,152,0,.15);   color: var(--warning); }
   .badge-not-installed { background: var(--surface3); color: var(--text-secondary); }
+  .badge-ha-blocked { background: rgba(244,67,54,.12);   color: var(--danger); }
   .badge-version    { background: var(--surface3); color: var(--text-secondary); font-size: 12px; }
   .badge-manifest   { background: rgba(124,77,255,.15); color: #9c7ae8; }
   .release-link { font-size: 12px; font-weight: 500; color: var(--primary); text-decoration: none; white-space: nowrap; }
@@ -785,6 +786,9 @@ async function fetchRepos() {
         latest_type: a.latest_type || null,
         has_release_or_tag: a.has_release_or_tag === true,
         has_icon: a.has_icon || false,
+        // 최신 버전이 요구하는 HA보다 설치된 HA가 낮아 업데이트·설치를 막았는지
+        ha_blocked: a.ha_blocked === true,
+        min_ha_version: a.min_ha_version || null,
       };
     })
     .filter(Boolean);
@@ -888,9 +892,18 @@ function branchRowHTML(r) {
   const busy = busyKeys.has(r.entry_key);
   const inactive = !r.active;
 
+  // 낮은 HA 때문에 막혔으면 업데이트·설치 대신 필요한 HA 버전을 보여준다
+  // (설치된 것은 최신이 아니므로 "✓ 최신"도 보이지 않는다)
+  const haBlocked = r.ha_blocked && r.min_ha_version;
   const statusBadge = r.is_installed
-    ? (r.has_update ? '<span class="badge badge-update">⬆ 업데이트</span>' : '<span class="badge badge-installed">✓ 최신</span>')
+    ? (r.has_update ? '<span class="badge badge-update">⬆ 업데이트</span>'
+      : (haBlocked ? '' : '<span class="badge badge-installed">✓ 최신</span>'))
     : '<span class="badge badge-not-installed">미설치</span>';
+
+  const haBlockText = haBlocked ? 'HA ' + esc(r.min_ha_version) + ' 이상 필요' : '';
+  const haBadge = haBlocked
+    ? '<span class="badge badge-ha-blocked" title="Home Assistant를 먼저 업데이트하면 설치할 수 있습니다">⚠ ' + haBlockText + '</span>'
+    : '';
 
   const sourceBadge = r.version_source === 'manifest'
     ? '<span class="badge badge-manifest">📄 자동 감지</span>' : '';
@@ -983,6 +996,9 @@ function branchRowHTML(r) {
     actions = '<button class="btn btn-primary btn-sm" disabled>⏳ 처리 중...</button>';
   } else if (!r.active) {
     actions = '<button class="btn btn-danger btn-sm btn-remove" ' + actAttrs('removeRepo', r.component_id, r.branch, r.name) + '>등록 해제</button>';
+  } else if (!r.is_installed && haBlocked) {
+    actions = '<button class="btn btn-success btn-sm" disabled title="Home Assistant를 먼저 업데이트하세요">' + haBlockText + '</button>'
+      + '<button class="btn btn-danger btn-sm btn-remove" ' + actAttrs('removeRepo', r.component_id, r.branch, r.name) + '>등록 해제</button>';
   } else if (!r.is_installed) {
     actions = '<button class="btn btn-success btn-sm" ' + actAttrs('install', r.component_id, r.branch, r.name) + '>⬇ 설치</button>'
       + '<button class="btn btn-danger btn-sm btn-remove" ' + actAttrs('removeRepo', r.component_id, r.branch, r.name) + '>등록 해제</button>';
@@ -1016,7 +1032,7 @@ function branchRowHTML(r) {
     + toggleHtml
     + '<div class="branch-label">'
     +   branchNameHtml
-    +   statusBadge + sourceBadge + updateModeBadge
+    +   statusBadge + haBadge + sourceBadge + updateModeBadge
     + '</div>'
     + '<div class="branch-meta">' + installedBadge + latestBadge + releaseLink + '</div>'
     + '<div class="branch-actions">' + actions + '</div>'

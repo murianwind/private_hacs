@@ -567,6 +567,32 @@ class GitHubClient:
                 _LOGGER.debug("Could not parse remote manifest for %s: %s", repo, err)
                 return None
 
+    async def get_min_ha_version(self, repo: str, ref: str) -> str | None:
+        """ref의 hacs.json에 적힌 최소 Home Assistant 버전(homeassistant 키) 원문을 돌려줍니다.
+
+        파일이 없거나(404), 키가 없거나, 내용을 해석할 수 없으면 None(제한 없음)입니다.
+        401은 GitHubAuthError, 그 밖의 오류(호출 한도·서버 오류)는 GitHubApiError로 알려
+        '값 없음'과 '일시적으로 못 읽음'을 호출부가 구분하게 합니다.
+        버전 형식인지는 호출부가 판단합니다(ha_version.parse_min_version).
+        """
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/contents/hacs.json?ref={ref_query(ref)}"
+        async with self._session.get(url, headers=self._headers()) as resp:
+            if resp.status == 404:
+                return None
+            if resp.status != 200:
+                raise _api_error("hacs.json 조회", repo, resp.status)   # 401은 GitHubAuthError
+            data = await resp.json()
+        if not isinstance(data, dict) or data.get("encoding") != "base64":
+            return None
+        try:
+            hacs = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
+        except (KeyError, ValueError) as err:
+            _LOGGER.warning("%s@%s의 hacs.json을 해석하지 못했습니다: %s", repo, ref, err)
+            return None
+        if not isinstance(hacs, dict):
+            return None
+        return hacs.get("homeassistant")
+
     # ------------------------------------------------------------------
     # Install / uninstall
     # ------------------------------------------------------------------

@@ -43,5 +43,11 @@
       "invalid_token": "GitHub 토큰이 유효하지 않습니다.",
       "cannot_connect": "GitHub에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요."
     }
+  },
+  "issues": {
+    "ha_version_too_low": {
+      "title": "{name} 업데이트에는 더 새 Home Assistant가 필요합니다",
+      "description": "{name}의 최신 버전은 Home Assistant {min_version} 이상이 필요합니다(지금 {current_version}). Home Assistant를 먼저 업데이트하면 Private Marketplace에 업데이트가 나타납니다."
+    }
   }
 }
