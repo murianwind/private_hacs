@@ -97,7 +97,8 @@ def _checks_routes(checks):
     """checks: [(검사 이름, 결론, 시험 버전 또는 None)]. 다른 제목의 annotation 도 늘 함께 둔다."""
     runs, routes = [], []
     for run_id, (name, conclusion, version) in enumerate(checks, start=1):
-        runs.append({"id": run_id, "name": name, "status": "completed", "conclusion": conclusion})
+        status = "in_progress" if conclusion is None else "completed"
+        runs.append({"id": run_id, "name": name, "status": status, "conclusion": conclusion})
         notes = [{"title": "Coverage", "message": "2020.1.0", "annotation_level": "warning"}]
         if version is not None:
             notes.append({"title": "ha-tested-version", "message": version, "annotation_level": "notice"})
@@ -171,24 +172,26 @@ def test_min_version_is_written(tmp_path, checks, existing, expected):
 
 
 @pytest.mark.parametrize(
-    "checks",
+    "checks, hint",
     [
-        [("test", "failure", "2026.12.3")],
-        [("validate", "success", "2026.12.3")],
-        [("tester", "success", "2026.12.3")],
-        [("test", "success", None)],
+        ([("test", "failure", "2026.12.3")], "통과하지 못했습니다"),
+        ([("test", None, None)], "아직 끝나지 않았거나"),                        # 머지 직후: 테스트 진행 중
+        ([("validate", "success", "2026.12.3")], "통과하지 못했습니다"),
+        ([("tester", "success", "2026.12.3")], "통과하지 못했습니다"),
+        ([("test", "success", None)], "다시 실행"),                            # 통과했지만 기록이 없다
     ],
-    ids=["실패한-검사", "다른-검사", "비슷한-이름", "기록-없음"],
+    ids=["실패한-검사", "진행-중", "다른-검사", "비슷한-이름", "기록-없음"],
 )
-def test_release_stops_without_tested_version(tmp_path, checks):
+def test_release_stops_without_tested_version(tmp_path, checks, hint):
     """Given 성공한 test 검사에 시험 버전 기록이 없다 (AC-4)
     When 최소 HA 기록 단계를 실행하면
-    Then 다시 실행하라는 안내와 함께 멈추고 hacs.json 과 GITHUB_OUTPUT 을 바꾸지 않는다."""
+    Then 이유에 맞는 안내(진행 중·실패면 기다리거나 고치기, 기록만 없으면 다시 실행)와 함께 멈추고
+         hacs.json 과 GITHUB_OUTPUT 을 바꾸지 않는다."""
     path = _write_hacs(tmp_path, {**HACS, "homeassistant": "2024.1.0"})
     before = path.read_text(encoding="utf-8")
     result = _run_step(tmp_path, MIN_HA_STEP, _checks_routes(checks), SHA=SHA)
     assert result.returncode != 0
-    assert "::error::" in result.stdout and "다시 실행" in result.stdout
+    assert "::error::" in result.stdout and hint in result.stdout, result.stdout
     assert path.read_text(encoding="utf-8") == before
     assert _outputs(tmp_path) == {}
 
@@ -253,34 +256,49 @@ def test_version_commit_contains_manifest_and_hacs_json(tmp_path):
 CHANGES_STEP = "Stop if there are no new changes since the last release"
 
 
-def _changes_after_recovery(tmp_path, hacs_now):
-    """지난 릴리스 뒤 manifest.json(version)과 hacs.json 만 바뀌었다(main 옮기기 실패 뒤 복구 PR)."""
+def _changes_since_tag(tmp_path, hacs_at_tag, hacs_now, files):
+    """지난 릴리스(v3.0.9, 그 태그의 hacs.json 은 hacs_at_tag) 뒤 files 만 바뀌었고 지금 hacs.json 은 hacs_now 다.
+    manifest.json 은 version 말고 같다."""
     (tmp_path / MANIFEST).parent.mkdir(parents=True)
     (tmp_path / MANIFEST).write_text(json.dumps({"domain": "private_hacs", "version": "3.1.0"}), encoding="utf-8")
     _write_hacs(tmp_path, hacs_now)
     routes = [
-        (f"compare/v3.0.9...{SHA}", json.dumps({"files": [{"filename": MANIFEST}, {"filename": "hacs.json"}]})),
+        (f"compare/v3.0.9...{SHA}", json.dumps({"files": [{"filename": name} for name in files]})),
         (f"contents/{MANIFEST}?ref=v3.0.9", json.dumps({"domain": "private_hacs", "version": "3.0.9"})),
-        ("contents/hacs.json?ref=v3.0.9", json.dumps({**HACS, "homeassistant": "2026.11.0"})),
+        ("contents/hacs.json?ref=v3.0.9", json.dumps(hacs_at_tag)),
     ]
     return _run_step(tmp_path, CHANGES_STEP, routes, SHA=SHA, PREV_TAG="v3.0.9")
 
 
-def test_recovery_pr_alone_is_not_a_change(tmp_path):
-    """Given 복구 PR 로 manifest 버전과 hacs.json 의 homeassistant 만 바뀌었다
+@pytest.mark.parametrize(
+    "at_tag, now, files, stops",
+    [
+        # 복구 PR: 태그의 버전 커밋과 같은 값(manifest version, hacs.json homeassistant)을 main 에 넣었다
+        ({**HACS, "homeassistant": "2026.12.0"}, {**HACS, "homeassistant": "2026.12.0"}, (MANIFEST, "hacs.json"), True),
+        # main 옮기기만 실패: 바뀐 파일이 없고 main 의 hacs.json 에는 아직 값이 없다
+        ({**HACS, "homeassistant": "2026.12.0"}, dict(HACS), (), True),
+        # main 옮기기만 실패: main 의 값이 태그보다 낮다
+        ({**HACS, "homeassistant": "2026.12.0"}, {**HACS, "homeassistant": "2026.11.0"}, (), True),
+        # 최소 HA 만 손으로 지난 릴리스보다 올렸다(코드 변경 없이 낮은 HA 업데이트 막기)
+        ({**HACS, "homeassistant": "2026.11.0"}, {**HACS, "homeassistant": "2026.12.0"}, ("hacs.json",), False),
+        # 지난 릴리스엔 값이 없었는데 손으로 넣었다
+        (dict(HACS), {**HACS, "homeassistant": "2026.12.0"}, ("hacs.json",), False),
+        # homeassistant 말고 다른 값(name)도 바뀌었다
+        ({**HACS, "homeassistant": "2026.12.0"}, {"name": "Marketplace", "homeassistant": "2026.12.0"},
+         (MANIFEST, "hacs.json"), False),
+    ],
+    ids=["복구-PR", "main-이동만-실패-값없음", "main-이동만-실패-낮은값", "최소HA만-올림", "최소HA-처음-넣음", "다른-값-바뀜"],
+)
+def test_hacs_json_change_counts_only_when_meaningful(tmp_path, at_tag, now, files, stops):
+    """Given 지난 릴리스 뒤 manifest.json·hacs.json 만 바뀌었거나 바뀐 파일이 없다
     When 바뀐 내용 확인 단계를 실행하면
-    Then 같은 내용으로 다시 릴리스하지 않고 멈춘다."""
-    result = _changes_after_recovery(tmp_path, {**HACS, "homeassistant": "2026.12.0"})
-    assert result.returncode != 0
-    assert "바뀐 내용이 없습니다" in result.stdout
-
-
-def test_other_hacs_json_change_is_a_change(tmp_path):
-    """Given hacs.json 에서 homeassistant 말고 다른 값(name)도 바뀌었다
-    When 바뀐 내용 확인 단계를 실행하면
-    Then 통과한다."""
-    result = _changes_after_recovery(tmp_path, {"name": "Marketplace", "homeassistant": "2026.12.0"})
-    assert result.returncode == 0, result.stdout + result.stderr
+    Then 복구 PR·main 옮기기 실패처럼 같은 내용이면 멈추고, 최소 HA 를 올렸거나 다른 값이 바뀌었으면 통과한다."""
+    result = _changes_since_tag(tmp_path, at_tag, now, files)
+    if stops:
+        assert result.returncode != 0
+        assert "바뀐 내용이 없습니다" in result.stdout
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_main_move_failure_asks_to_update_hacs_json_too(tmp_path):

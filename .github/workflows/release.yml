@@ -96,10 +96,20 @@ jobs:
           previous="$(gh api -H "Accept: application/vnd.github.raw" \
             "repos/${GITHUB_REPOSITORY}/contents/${MANIFEST}?ref=${PREV_TAG}" | jq -S 'del(.version)')"
           current="$(jq -S 'del(.version)' "${MANIFEST}")"
-          previous_hacs="$(gh api -H "Accept: application/vnd.github.raw" \
-            "repos/${GITHUB_REPOSITORY}/contents/${HACS_JSON}?ref=${PREV_TAG}" | jq -S 'del(.homeassistant)')"
+          hacs_at_tag="$(gh api -H "Accept: application/vnd.github.raw" \
+            "repos/${GITHUB_REPOSITORY}/contents/${HACS_JSON}?ref=${PREV_TAG}")"
+          previous_hacs="$(jq -S 'del(.homeassistant)' <<< "${hacs_at_tag}")"
           current_hacs="$(jq -S 'del(.homeassistant)' "${HACS_JSON}")"
-          if [ "${previous}" = "${current}" ] && [ "${previous_hacs}" = "${current_hacs}" ]; then
+          # 최소 HA 를 지난 릴리스보다 높였으면(손으로 올림) 변경으로 본다. 복구 PR 은 태그와 같은 값이고,
+          # main 옮기기만 실패했으면 main 의 값이 없거나 더 낮으므로 변경이 아니다.
+          previous_min="$(jq -r '.homeassistant // empty' <<< "${hacs_at_tag}")"
+          current_min="$(jq -r '.homeassistant // empty' "${HACS_JSON}")"
+          raised=false
+          if [ -n "${current_min}" ] && [ "${current_min}" != "${previous_min}" ] \
+            && [ "$(printf '%s\n%s\n' "${previous_min}" "${current_min}" | sort -V | tail -n 1)" = "${current_min}" ]; then
+            raised=true
+          fi
+          if [ "${previous}" = "${current}" ] && [ "${previous_hacs}" = "${current_hacs}" ] && [ "${raised}" = false ]; then
             echo "::error::지난 릴리스(${PREV_TAG}) 이후 main에 바뀐 내용이 없습니다(manifest.json의 version, hacs.json의 homeassistant 말고). 변경을 머지한 뒤 실행하세요."
             exit 1
           fi
@@ -127,21 +137,26 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           # 테스트 워크플로는 설치된 HA 버전을 ::notice title=ha-tested-version::<버전> 으로 남긴다.
-          # 이 커밋에서 성공한 테스트 검사(TEST_CHECKS, 매트릭스면 "이름 (값)")의 annotation만 모아 스크립트에 넘긴다.
+          # 이 커밋의 테스트 검사(TEST_CHECKS, 매트릭스면 "이름 (값)") 중 성공한 것의 annotation만 모아 스크립트에 넘긴다.
           # 시험한 버전 중 가장 낮은 것의 그 달 .0을 hacs.json homeassistant에 적고, 더 높은 기존 값은 그대로 둔다.
-          # 기록이 없으면 아무것도 바꾸지 않고 멈춘다(tests 가 규칙을 확인한다).
-          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100&filter=latest" \
-              --jq '.check_runs[] | select(.conclusion == "success") | "\(.id)\t\(.name)"' > "${RUNNER_TEMP}/test-runs.tsv"
+          # 기록이 없으면(테스트가 진행 중·실패면 그 이유로) 아무것도 바꾸지 않고 멈춘다(tests 가 규칙을 확인한다).
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${SHA}/check-runs?per_page=100&filter=latest" \
+              --jq '.check_runs[] | "\(.id)\t\(.name)\t\(.conclusion // "pending")"' > "${RUNNER_TEMP}/test-runs.tsv"
           : > "${RUNNER_TEMP}/annotations.jsonl"
-          while IFS=$'\t' read -r id name; do
-            for check in $TEST_CHECKS; do
-              if [ "$name" = "$check" ] || [[ "$name" == "$check ("* ]]; then
-                gh api --paginate "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations?per_page=100" \
-                  --jq '.[] | tojson' < /dev/null >> "${RUNNER_TEMP}/annotations.jsonl"
+          passed=0
+          while IFS=$'\t' read -r id name conclusion; do
+            for check in ${TEST_CHECKS}; do
+              if [ "${name}" = "${check}" ] || [[ "${name}" == "${check} ("* ]]; then
+                if [ "${conclusion}" = "success" ]; then
+                  passed=$((passed + 1))
+                  gh api --paginate "repos/${GITHUB_REPOSITORY}/check-runs/${id}/annotations?per_page=100" \
+                    --jq '.[] | tojson' < /dev/null >> "${RUNNER_TEMP}/annotations.jsonl"
+                fi
               fi
             done
           done < "${RUNNER_TEMP}/test-runs.tsv"
-          ANNOTATIONS_FILE="${RUNNER_TEMP}/annotations.jsonl" python3 "$GITHUB_WORKSPACE/.github/scripts/min_ha_version.py"
+          TEST_RUNS_PASSED="${passed}" ANNOTATIONS_FILE="${RUNNER_TEMP}/annotations.jsonl" \
+            python3 "${GITHUB_WORKSPACE}/.github/scripts/min_ha_version.py"
 
       - name: Create the version commit
         id: commit

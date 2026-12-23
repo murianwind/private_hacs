@@ -135,7 +135,7 @@ Release/Tag가 없는 저장소도 코드 변경(commit)이 있으면 업데이�
 
 `homeassistant` 값은 HACS가 쓰는 것과 같은 키라서, HACS로 설치하는 경우에도 같은 기준이 적용됩니다.
 
-저장소에서 이 값을 손으로 관리할 필요는 없습니다. 이 저장소의 릴리스 워크플로(`release.yml`)는 테스트가 실제로 시험한 HA 버전의 그 달 `.0`(예: 2026.12.3 → `2026.12.0`)을 릴리스할 때 `hacs.json`에 적습니다. 같은 방식을 쓰려면 `.github/scripts/min_ha_version.py`와 두 워크플로 단계를 함께 옮기면 됩니다.
+Private Marketplace 저장소 자신의 릴리스 워크플로(`release.yml`)는 테스트가 실제로 시험한 HA 버전의 그 달 `.0`(예: 2026.12.3 → `2026.12.0`)을 릴리스할 때 `hacs.json`에 자동으로 적습니다. 다른 저장소는 직접 적거나 같은 방식을 옮겨야 합니다. 옮길 때는 `.github/scripts/min_ha_version.py`, `pytest.yml`의 `Record the tested HA version` 단계와 함께 `release.yml`의 바뀐 곳(작업 권한 `checks: read`, 환경 변수 `TEST_CHECKS`·`HACS_JSON`, `Record the tested HA version in hacs.json` 단계, 버전 커밋 트리의 `hacs.json`, 바뀐 내용 확인의 `homeassistant` 처리)을 모두 가져가세요.
 
 ---
 
