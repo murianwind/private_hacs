@@ -501,7 +501,7 @@ async def _do_install(
     download_ref = ref if ref else latest["download_ref"]
     install_version = ref if ref else latest["version"]
 
-    await _ensure_ha_compatible(github, repo, repo_data, ref)
+    await _ensure_ha_compatible(github, repo, repo_data, download_ref, ref)
 
     _LOGGER.debug("Installing %s from %s @ %s", entry_key, repo, download_ref)
 
@@ -569,24 +569,25 @@ async def _do_install(
 
 
 async def _ensure_ha_compatible(
-    github, repo: str, repo_data: dict, ref: str | None
+    github, repo: str, repo_data: dict, download_ref: str, ref: str | None
 ) -> None:
     """설치할 버전이 요구하는 HA보다 설치된 HA가 낮으면 아무것도 바꾸기 전에 거부합니다.
 
-    최신 버전은 코디네이터가 이미 읽은 값을 쓰고, 다른 버전을 고른 경우에만 그 ref의
-    hacs.json을 읽습니다. 읽지 못하면 지금처럼 막지 않습니다.
+    실제로 받을 ref(download_ref: 태그, 커밋 추적이면 브랜치의 지금 HEAD)의 hacs.json을 설치 직전에
+    다시 읽습니다. 폴링 뒤 브랜치에 새 커밋이 올라왔거나 폴링 때 읽지 못한 경우도 여기서 확인된다.
+    읽지 못하면 최신 버전 설치일 때만 폴링 때 읽은 값을 쓰고, 그것도 없으면 지금처럼 막지 않습니다.
     """
-    latest = repo_data.get("latest") or {}
-    if not ref or ref == latest.get("download_ref"):
-        min_version = repo_data.get("min_ha_version")
-    else:
-        try:
-            min_version = parse_min_version(await github.get_min_ha_version(repo, ref))
-        except ConfigEntryAuthFailed:
-            raise
-        except Exception as err:
-            _LOGGER.warning("%s@%s의 최소 HA 버전을 읽지 못해 확인 없이 설치합니다: %s", repo, ref, err)
-            min_version = None
+    try:
+        min_version = parse_min_version(await github.get_min_ha_version(repo, download_ref))
+    except ConfigEntryAuthFailed:
+        raise
+    except Exception as err:
+        min_version = None if ref else repo_data.get("min_ha_version")
+        _LOGGER.warning(
+            "%s@%s의 최소 HA 버전을 읽지 못했습니다(%s). %s",
+            repo, download_ref, err,
+            "폴링 때 읽은 값으로 확인합니다." if min_version else "확인 없이 설치합니다.",
+        )
     if not is_ha_compatible(min_version):
         raise HomeAssistantError(
             f"이 버전은 Home Assistant {min_version} 이상이 필요합니다(지금 {current_ha_version()}). "

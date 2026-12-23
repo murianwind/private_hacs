@@ -42,6 +42,7 @@ class TestPanelShowsHaBlock:
 
         assert "HA 2026.12.0 이상 필요" in out["html"]
         assert "⬆ 업데이트" not in out["html"]
+        assert "✓ 최신" not in out["html"]   # 구버전이 설치돼 있으니 최신이 아니다
 
     def test_given_not_installed_and_blocked__when_rendered__then_install_not_offered(self):
         """

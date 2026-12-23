@@ -892,12 +892,14 @@ function branchRowHTML(r) {
   const busy = busyKeys.has(r.entry_key);
   const inactive = !r.active;
 
+  // 낮은 HA 때문에 막혔으면 업데이트·설치 대신 필요한 HA 버전을 보여준다
+  // (설치된 것은 최신이 아니므로 "✓ 최신"도 보이지 않는다)
+  const haBlocked = r.ha_blocked && r.min_ha_version;
   const statusBadge = r.is_installed
-    ? (r.has_update ? '<span class="badge badge-update">⬆ 업데이트</span>' : '<span class="badge badge-installed">✓ 최신</span>')
+    ? (r.has_update ? '<span class="badge badge-update">⬆ 업데이트</span>'
+      : (haBlocked ? '' : '<span class="badge badge-installed">✓ 최신</span>'))
     : '<span class="badge badge-not-installed">미설치</span>';
 
-  // 낮은 HA 때문에 막혔으면 업데이트·설치 대신 필요한 HA 버전을 보여준다
-  const haBlocked = r.ha_blocked && r.min_ha_version;
   const haBlockText = haBlocked ? 'HA ' + esc(r.min_ha_version) + ' 이상 필요' : '';
   const haBadge = haBlocked
     ? '<span class="badge badge-ha-blocked" title="Home Assistant를 먼저 업데이트하면 설치할 수 있습니다">⚠ ' + haBlockText + '</span>'

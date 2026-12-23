@@ -80,8 +80,8 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
         self.repos = repos
         self.github = github
         self.store = store
-        # entry_key → (ref, 최소 HA 버전): 같은 ref의 hacs.json은 한 번만 읽는다
-        self._min_ha_cache: dict[str, tuple[str, str | None]] = {}
+        # entry_key → (repo, ref, 최소 HA 버전): 같은 저장소·ref의 hacs.json은 한 번만 읽는다
+        self._min_ha_cache: dict[str, tuple[str, str, str | None]] = {}
 
     async def _async_update_data(self) -> dict[str, dict]:
         # 폴링도 store와 상태를 쓰므로 설치·삭제·저장소 변경과 같은 락 안에서 실행한다.
@@ -180,9 +180,10 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             self._switch_to_commit_mode(component_id, branch)
 
         # 최신 버전이 요구하는 HA보다 설치된 HA가 낮으면 업데이트를 띄우지 않는다(설치도 services가 거부).
+        # 막힘은 기다리는 업데이트가 있거나 아직 설치하지 않은 경우만이다(최신이 이미 설치돼 있으면 막을 것이 없다).
         # 비활성 브랜치는 업데이트를 띄우지 않으므로 hacs.json을 읽지 않는다.
         min_ha_version = await self._fetch_min_ha_version(repo, entry_key, latest) if active else None
-        ha_blocked = not is_ha_compatible(min_ha_version)
+        ha_blocked = not is_ha_compatible(min_ha_version) and (has_update or not is_installed)
         if ha_blocked:
             has_update = False
 
@@ -210,7 +211,7 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
     async def _fetch_min_ha_version(
         self, repo: str, entry_key: str, latest: dict | None
     ) -> str | None:
-        """latest가 가리키는 ref의 hacs.json 최소 HA 버전. 같은 ref는 다시 읽지 않습니다.
+        """latest가 가리키는 ref의 hacs.json 최소 HA 버전. 같은 저장소·ref는 다시 읽지 않습니다.
 
         읽지 못하면(일시 오류) 막지 않도록 None을 돌려주고 캐시하지 않아 다음 갱신에서 다시 읽습니다.
         """
@@ -218,8 +219,8 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
         if ref is None:
             return None
         cached = self._min_ha_cache.get(entry_key)
-        if cached is not None and cached[0] == ref:
-            return cached[1]
+        if cached is not None and cached[:2] == (repo, ref):
+            return cached[2]
         try:
             raw = await self.github.get_min_ha_version(repo, ref)
         except ConfigEntryAuthFailed:
@@ -228,7 +229,7 @@ class PrivateHacsCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("%s@%s: hacs.json 최소 HA 버전 조회 실패 — 이번에는 막지 않음: %s", repo, ref, err)
             return None
         value = parse_min_version(raw)
-        self._min_ha_cache[entry_key] = (ref, value)
+        self._min_ha_cache[entry_key] = (repo, ref, value)
         return value
 
     async def _check_has_icon(self, component_id: str, repo_type: str) -> bool:

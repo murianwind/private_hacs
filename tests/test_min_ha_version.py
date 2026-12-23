@@ -190,6 +190,58 @@ class TestCoordinatorBlocksLowHa:
         assert state["min_ha_version"] == "2026.12.0"
         github.get_min_ha_version.assert_awaited_once_with("Murianwind/private_hacs", "v2.0.0")
 
+    async def test_given_latest_already_installed__when_polled__then_not_blocked(self, hass, ha_at):
+        """
+        Given: 최신 버전 v2.0.0이 이미 설치돼 있고 최소 HA가 설치된 HA보다 높다
+        When:  상태를 갱신한다
+        Then:  기다리는 업데이트가 없으므로 막힘으로 보지 않는다(수리 항목 없음)
+        """
+        github = AsyncMock()
+        github.resolve_latest = AsyncMock(return_value=_release_latest("v2.0.0"))
+        github.get_min_ha_version = AsyncMock(return_value="2026.12.0")
+        store = make_store({("private_hacs", "main"): {"installed_version": "v2.0.0"}})
+        coord = _make_coord(hass, [make_repo_item()], github, store)
+
+        with ha_at("2026.11.5"):
+            data = await coord._async_update_data()
+
+        assert data[_KEY]["has_update"] is False
+        assert data[_KEY]["ha_blocked"] is False
+        assert data[_KEY]["min_ha_version"] == "2026.12.0"
+
+    async def test_given_not_installed__when_polled__then_blocked(self, hass, ha_at):
+        """
+        Given: 설치하지 않은 저장소의 최신 버전이 더 새 HA를 요구한다
+        When:  상태를 갱신한다
+        Then:  설치를 막은 것으로 표시한다
+        """
+        github = AsyncMock()
+        github.resolve_latest = AsyncMock(return_value=_release_latest("v2.0.0"))
+        github.get_min_ha_version = AsyncMock(return_value="2026.12.0")
+        coord = _make_coord(hass, [make_repo_item()], github, make_store())
+
+        with ha_at("2026.11.5"):
+            data = await coord._async_update_data()
+
+        assert data[_KEY]["is_installed"] is False
+        assert data[_KEY]["ha_blocked"] is True
+
+    async def test_given_same_entry_key_other_repo__when_polled__then_read_again(self, hass, ha_at):
+        """
+        Given: 같은 component_id@branch를 다른 저장소로 다시 등록했고 태그 이름(v2.0.0)이 같다
+        When:  다시 갱신한다
+        Then:  새 저장소의 hacs.json을 읽는다
+        """
+        coord, github = _coord(hass, _release_latest("v2.0.0"), "2026.11.0")
+        with ha_at("2026.12.0"):
+            coord.data = await coord._async_update_data()
+            coord.repos = [make_repo_item(repo="Other/repo")]
+            await coord._async_update_data()
+
+        assert [c.args[0] for c in github.get_min_ha_version.await_args_list] == [
+            "Murianwind/private_hacs", "Other/repo",
+        ]
+
     async def test_given_ha_at_minimum__when_polled__then_update_shown(self, hass, ha_at):
         """
         Given: HA 2026.12.0, 최소 HA 2026.12.0 (AC-7)
@@ -341,8 +393,10 @@ class TestCoordinatorBlocksLowHa:
 
 # ── 설치 거부 ─────────────────────────────────────────────────────────
 
-def _install_setup(min_version=None, blocked=False, ref_min=None, ref_error=None):
-    hass, entry, github = _make_install_setup([make_repo_item()], make_store(), _latest_release("v2.0.0"))
+def _install_setup(min_version=None, blocked=False, ref_min=None, ref_error=None, latest=None):
+    hass, entry, github = _make_install_setup(
+        [make_repo_item()], make_store(), latest or _latest_release("v2.0.0")
+    )
     repo_data = hass.data[DOMAIN]["test_entry_id"]["coordinator"].data[_KEY]
     repo_data["min_ha_version"] = min_version
     repo_data["ha_blocked"] = blocked
@@ -354,18 +408,45 @@ class TestInstallRefusedOnLowHa:
 
     async def test_given_latest_needs_newer_ha__when_installed__then_refused(self, ha_at):
         """
-        Given: 최신 버전의 최소 HA 2026.12.0, 설치된 HA 2026.11.5 (AC-8)
+        Given: 최신 버전 v2.0.0의 최소 HA 2026.12.0, 설치된 HA 2026.11.5 (AC-8)
         When:  최신 버전을 설치한다(패널 버튼·update.install)
-        Then:  파일을 바꾸지 않고 HA를 먼저 올리라는 오류가 난다
+        Then:  설치할 태그의 hacs.json을 다시 읽고, 파일을 바꾸지 않고 HA를 먼저 올리라는 오류가 난다
         """
-        hass, github = _install_setup("2026.12.0", blocked=True)
+        hass, github = _install_setup("2026.12.0", blocked=True, ref_min="2026.12.0")
 
         with ha_at("2026.11.5"), pytest.raises(HomeAssistantError) as err:
             await _do_install(hass, "private_hacs", "main")
 
         assert "2026.12.0" in str(err.value) and "2026.11.5" in str(err.value)
+        github.get_min_ha_version.assert_awaited_once_with("Murianwind/private_hacs", "v2.0.0")
         github.download_and_install.assert_not_called()
-        github.get_min_ha_version.assert_not_awaited()   # 이미 읽은 값을 쓴다
+
+    async def test_given_commit_mode_head_moved__when_installed__then_head_checked_and_refused(self, ha_at):
+        """
+        Given: 커밋 추적 저장소. 폴링 때는 최소 버전이 없었지만, 그 뒤 브랜치에 최소 HA 2026.12.0 커밋이 올라왔다
+        When:  설치한다(다운로드는 브랜치의 지금 HEAD)
+        Then:  설치할 브랜치의 hacs.json을 다시 읽어 거부한다
+        """
+        hass, github = _install_setup(None, ref_min="2026.12.0", latest=_commit_latest("abc123abc123"))
+
+        with ha_at("2026.11.5"), pytest.raises(HomeAssistantError, match="2026.12.0"):
+            await _do_install(hass, "private_hacs", "main")
+
+        github.get_min_ha_version.assert_awaited_once_with("Murianwind/private_hacs", "main")
+        github.download_and_install.assert_not_called()
+
+    async def test_given_latest_read_fails__when_installed__then_polled_value_used(self, ha_at):
+        """
+        Given: 폴링 때 최신 버전의 최소 HA 2026.12.0을 읽어 두었고, 설치 때는 읽지 못한다 (AC-10)
+        When:  최신 버전을 설치한다
+        Then:  폴링 때 읽은 값으로 거부한다
+        """
+        hass, github = _install_setup("2026.12.0", blocked=True, ref_error=GitHubApiError("503"))
+
+        with ha_at("2026.11.5"), pytest.raises(HomeAssistantError, match="2026.12.0"):
+            await _do_install(hass, "private_hacs", "main")
+
+        github.download_and_install.assert_not_called()
 
     async def test_given_specific_version_needs_newer_ha__when_installed__then_refused(self, ha_at):
         """
@@ -398,11 +479,11 @@ class TestInstallRefusedOnLowHa:
 
     async def test_given_specific_version_read_fails__when_installed__then_installed(self, ha_at):
         """
-        Given: 고른 버전의 hacs.json을 읽지 못한다 (AC-10)
-        When:  그 버전을 설치한다
-        Then:  막지 않고 설치한다
+        Given: 고른 버전의 hacs.json을 읽지 못하고, 최신 버전에는 제한이 있다 (AC-10)
+        When:  최신이 아닌 그 버전을 설치한다
+        Then:  최신 버전의 값은 쓰지 않고, 막지 않고 설치한다
         """
-        hass, github = _install_setup(None, ref_error=GitHubApiError("503"))
+        hass, github = _install_setup("2026.12.0", blocked=True, ref_error=GitHubApiError("503"))
 
         with ha_at("2026.11.5"), patch(
             "custom_components.private_hacs.panel.async_ensure_frontend_assets", AsyncMock()
