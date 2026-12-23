@@ -448,6 +448,19 @@ class TestInstallRefusedOnLowHa:
 
         github.download_and_install.assert_not_called()
 
+    async def test_given_latest_tag_picked_and_read_fails__when_installed__then_polled_value_used(self, ha_at):
+        """
+        Given: 폴링 때 최신 v2.0.0의 최소 HA 2026.12.0을 읽어 두었고, 설치 때는 읽지 못한다
+        When:  버전 선택 창에서 최신 태그 v2.0.0을 골라 설치한다
+        Then:  최신 버전과 같으므로 폴링 때 읽은 값으로 거부한다
+        """
+        hass, github = _install_setup("2026.12.0", blocked=True, ref_error=GitHubApiError("503"))
+
+        with ha_at("2026.11.5"), pytest.raises(HomeAssistantError, match="2026.12.0"):
+            await _do_install(hass, "private_hacs", "main", ref="v2.0.0")
+
+        github.download_and_install.assert_not_called()
+
     async def test_given_specific_version_needs_newer_ha__when_installed__then_refused(self, ha_at):
         """
         Given: 고른 버전 v1.5.0의 최소 HA 2026.12.0, 설치된 HA 2026.11.5 (AC-8)

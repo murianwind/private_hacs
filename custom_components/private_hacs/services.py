@@ -582,7 +582,9 @@ async def _ensure_ha_compatible(
     except ConfigEntryAuthFailed:
         raise
     except Exception as err:
-        min_version = None if ref else repo_data.get("min_ha_version")
+        # 버전 선택 창에서 최신 태그를 고른 경우도 최신 버전 설치다
+        is_latest = not ref or ref == (repo_data.get("latest") or {}).get("download_ref")
+        min_version = repo_data.get("min_ha_version") if is_latest else None
         _LOGGER.warning(
             "%s@%s의 최소 HA 버전을 읽지 못했습니다(%s). %s",
             repo, download_ref, err,
