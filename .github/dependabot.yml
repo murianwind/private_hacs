@@ -5,3 +5,16 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+
+  # requirements-test.txt의 고정 버전(playwright 등)을 올린다.
+  # HA 테스트 도구(pytest-homeassistant)는 상한 없이 늘 최신을 받으므로 올리지 않는다. 추가 묶음 표기([bluetooth])까지 맞도록 * 로 뺀다.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    ignore:
+      - dependency-name: "pytest-homeassistant*"
+    groups:
+      pip-dependencies:
+        patterns:
+          - "*"

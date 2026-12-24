@@ -144,3 +144,18 @@ class TestDependabot:
         assert len(actions) == 1
         assert actions[0]["directory"] == "/"
         assert actions[0]["schedule"]["interval"] in {"daily", "weekly", "monthly"}
+
+    def test_given_repo__when_read_dependabot_config__then_pinned_test_requirements_updated(self):
+        """
+        Given: 저장소
+        When:  .github/dependabot.yml의 pip 항목을 읽는다
+        Then:  루트의 requirements-test.txt 고정 버전을 주기적으로 갱신하고,
+               늘 최신을 받는 HA 테스트 도구는 추가 묶음 표기([bluetooth])까지 맞는 이름으로 뺀다
+        """
+        config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+
+        pip = [u for u in config["updates"] if u["package-ecosystem"] == "pip"]
+        assert len(pip) == 1
+        assert pip[0]["directory"] == "/"
+        assert pip[0]["schedule"]["interval"] in {"daily", "weekly", "monthly"}
+        assert {"dependency-name": "pytest-homeassistant*"} in pip[0].get("ignore", [])
