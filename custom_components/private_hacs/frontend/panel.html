@@ -634,6 +634,7 @@ const busyKeys = new Set();
 
 let _pendingRepoInfo = null;
 let _repoLookupTimer = null;
+let _repoLookupSeq = 0;   // 조회 순번: 최신 순번이 아닌 응답은 버린다
 
 const $el = id => window.__privateHacsPanel
   ? window.__privateHacsPanel.querySelector('#' + id)
@@ -1705,6 +1706,7 @@ function openAddModal() {
 }
 
 function handleRepoInput(e) {
+  _repoLookupSeq++;   // 입력이 바뀌면 진행 중인 조회의 응답은 버린다
   const repo = _parseRepoInput(e.target.value);
   $el('repoPreview').classList.remove('visible');
   $el('branchField').style.display = 'none';
@@ -1724,19 +1726,22 @@ async function lookupRepo(repo) {
   $el('previewDesc').textContent = ''; $el('previewComponent').textContent = '';
   $el('branchField').style.display = 'none';
   $el('addSubmitBtn').disabled = true; _pendingRepoInfo = null;
+  const seq = ++_repoLookupSeq;
 
   try {
     const res = await wsSend({
       type: 'call_service', domain: 'private_hacs', service: 'get_repo_info',
       service_data: { repo }, return_response: true,
     });
+    if (seq !== _repoLookupSeq) return;
     if (res.error) throw new Error(res.error.message || '조회 실패');
     const info = (res.result && res.result.response) || res.response || {};
     const componentIds = info.component_ids || [];
     const componentId = componentIds.length ? componentIds[0] : repo.split('/')[1].replace(/-/g,'_').toLowerCase();
     const allBranches = info.branches || [];
     const defaultBranch = info.default_branch || 'main';
-    const hasReleases = info.has_releases === true;
+    // null(확인 실패)은 릴리즈가 있다고 본다. 실제로 없으면 coordinator가 커밋 추적으로 바꾼다.
+    const hasReleases = info.has_releases !== false;
 
     const registeredBranches = new Set(
       repos.filter(r => r.component_id === componentId).map(r => r.branch)
@@ -1764,6 +1769,7 @@ async function lookupRepo(repo) {
     $el('repoTypeField').style.display = 'block';
     selectRepoType('integration');
   } catch (err) {
+    if (seq !== _repoLookupSeq) return;
     $el('previewName').textContent = '조회 실패: ' + err.message;
     $el('branchField').style.display = 'none';
   }
@@ -1881,6 +1887,8 @@ async function submitAddRepo() {
 }
 
 function closeAddModal() {
+  _repoLookupSeq++;
+  clearTimeout(_repoLookupTimer);
   $el('addModal').classList.remove('open');
   _pendingRepoInfo = null;
   const btn = $el('addSubmitBtn'); if (btn) { btn.disabled = true; btn.textContent = '추가'; }
