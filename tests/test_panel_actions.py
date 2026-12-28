@@ -248,6 +248,7 @@ class TestBindPanelActions:
             function makeEl(dataset, inside, extra) {
               const el = Object.assign({ dataset, inside }, extra || {});
               el.closest = sel => {
+                if (sel === '#readmeContent') return null;  // 이 가짜 요소들은 README 밖에 있다
                 const key = sel === '[data-act]' ? 'act' : 'changeAct';
                 return dataset[key] !== undefined ? el : null;
               };
