@@ -113,6 +113,21 @@ class TestPanelActionsUseDataAttributes:
             if a.get("data-act") in ("install", "uninstall", "reinstall", "removeRepo"):
                 assert args == ["my_comp", EVIL, EVIL]
 
+    @pytest.mark.parametrize("latest_type,action", [("release", "openReleaseModal"), ("tag", "reinstall")])
+    def test_given_up_to_date_install__when_row_rendered__then_reinstall_action_matches_latest_type(
+        self, latest_type, action
+    ):
+        """
+        Given: 설치본이 최신이고 최신 버전이 릴리즈 또는 태그인 release 모드 브랜치
+        When:  패널이 브랜치 행을 그린다
+        Then:  릴리즈면 버전 선택 창, 태그면 최신 ref 재설치 확인(reinstall)이 연결된다
+               (태그인 브랜치는 대상 릴리즈가 없어 버전 선택 창이 비어 재설치할 수 없다)
+        """
+        out = _render_row(_repo(update_mode="release", latest_type=latest_type), siblings=2)
+
+        acts = [a.get("data-act") for a in out["attrs"]]
+        assert [x for x in acts if x in ("openReleaseModal", "reinstall")] == [action]
+
     def test_given_readme_link__when_rendered__then_name_passed_as_data(self):
         """
         Given: 표시 이름에 작은따옴표가 든 저장소

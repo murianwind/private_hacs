@@ -551,11 +551,11 @@ async def _do_install(
     # 다른 브랜치의 installed_version/sha를 남겨두면 UI에서 모두 설치됨으로 표시됨.
     # 그 브랜치를 나중에 활성화했을 때 이 브랜치 파일의 manifest 버전을 그 브랜치의
     # 설치 버전으로 감지하지 않도록 감지 금지 표시를 남긴다.
-    for other_branch in [
-        r.get("branch", "main")
-        for r in coordinator.repos
-        if r["component_id"] == component_id and r.get("branch", "main") != branch
-    ]:
+    # 등록 해제한 브랜치의 기록도 store에 남아 있으므로 함께 초기화한다.
+    other_branches = {
+        r.get("branch", "main") for r in coordinator.repos if r["component_id"] == component_id
+    } | set(store.get_component(component_id))
+    for other_branch in sorted(other_branches - {branch}):
         await store.async_set_branch(
             component_id, other_branch,
             {"installed_version": None, "installed_commit_sha": None, SKIP_MANIFEST_DETECT: True},
@@ -1007,8 +1007,9 @@ async def _do_get_repo_info(hass: HomeAssistant, repo: str) -> ServiceResponse:
     except Exception as err:
         _LOGGER.debug("Could not list branches for %s: %s", repo, err)
 
-    # 릴리즈 존재 여부 확인 (1개만 조회)
-    has_releases = False
+    # 릴리즈 존재 여부 확인 (1개만 조회). 확인하지 못하면 '없음'(False)이 아니라 None이다:
+    # False면 패널이 릴리즈 저장소를 커밋 추적으로 등록한다.
+    has_releases: bool | None = None
     try:
         releases = await github.get_releases(repo, max_count=1)
         has_releases = len(releases) > 0
@@ -1072,7 +1073,7 @@ async def _do_get_releases(
 
     repo: str = coordinator.data[entry_key]["repo"]
     try:
-        releases = await github.get_releases(repo, max_count=10)
+        releases = await github.get_releases(repo, max_count=10, branch=branch)
         return {"releases": releases}
     except Exception as exc:
         raise HomeAssistantError(f"릴리즈 목록 조회 실패: {exc}") from exc

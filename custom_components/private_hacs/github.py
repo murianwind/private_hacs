@@ -291,8 +291,13 @@ class GitHubClient:
                     )
             return bytes(data)
 
-    async def get_releases(self, repo: str, max_count: int = 10) -> list[dict]:
+    async def get_releases(
+        self, repo: str, max_count: int = 10, branch: str | None = None
+    ) -> list[dict]:
         """최근 릴리즈(최대 max_count개, 초안 제외)를 돌려줍니다.
+
+        branch 를 주면 최신 버전 판정(_pick_branch_release)과 같은 규칙으로 그 브랜치의
+        릴리즈만, 다음 페이지를 넘기며(최대 _MAX_RELEASE_PAGES) 모읍니다.
 
         릴리즈 목록이 없으면(404) 빈 목록이고, 인증·권한·호출 한도·서버 오류는 '릴리즈가
         없습니다'로 잘못 안내하지 않도록 예외로 알린다. 초안(draft)은 태그가 아직 없어
@@ -300,25 +305,35 @@ class GitHubClient:
         """
         # 초안을 거른 뒤 max_count개를 남기도록 넉넉히(100개) 받는다. max_count만 받으면
         # 최신 항목이 초안일 때 공개 릴리즈가 있어도 빈 목록이 된다.
-        url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page=100"
-        async with self._session.get(url, headers=self._headers()) as resp:
-            if resp.status == 404:
-                return []
-            if resp.status != 200:
-                raise _api_error("릴리즈 목록 조회", repo, resp.status)
-            releases = await resp.json()
-            return [
-                {
-                    "tag_name": r["tag_name"],
-                    "name": r.get("name") or r["tag_name"],
-                    "published_at": (r.get("published_at") or "")[:10],
-                    "html_url": r.get("html_url", ""),
-                    "prerelease": r.get("prerelease", False),
-                    "target_commitish": r.get("target_commitish"),
-                }
-                for r in releases
-                if isinstance(r, dict) and not r.get("draft")
-            ][:max_count]
+        url: str | None = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page=100"
+        picked: list[dict] = []
+        for page in range(_MAX_RELEASE_PAGES):
+            async with self._session.get(url, headers=self._headers()) as resp:
+                if resp.status == 404 and page == 0:
+                    return []
+                if resp.status != 200:
+                    raise _api_error("릴리즈 목록 조회", repo, resp.status)
+                releases = await resp.json()
+                url = _next_page_url(resp)
+            for r in releases:
+                if not isinstance(r, dict) or r.get("draft"):
+                    continue
+                if branch is not None and not await self._release_targets(repo, r, branch):
+                    continue
+                picked.append(
+                    {
+                        "tag_name": r["tag_name"],
+                        "name": r.get("name") or r["tag_name"],
+                        "published_at": (r.get("published_at") or "")[:10],
+                        "html_url": r.get("html_url", ""),
+                        "prerelease": r.get("prerelease", False),
+                        "target_commitish": r.get("target_commitish"),
+                    }
+                )
+            # 브랜치를 가리지 않으면 첫 페이지(최근 100개)로 충분하다
+            if branch is None or len(picked) >= max_count or not url:
+                break
+        return picked[:max_count]
 
     # ------------------------------------------------------------------
     # Version resolution: release → tag → branch
@@ -386,15 +401,17 @@ class GitHubClient:
 
     async def has_any_release_or_tag(self, repo: str) -> bool:
         """
-        저장소에 릴리즈 또는 태그가 하나라도 있는지 확인합니다(목록 1개만 요청).
+        저장소에 공개 릴리즈 또는 태그가 하나라도 있는지 확인합니다.
         결과는 한 번 확인되면 store에 캐시되어 재사용되므로(coordinator 참고),
         이 메서드 자체는 폴링마다 호출되지 않는다 — 캐시가 없을 때만 호출된다.
         """
-        url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page=1"
+        # 초안(draft)은 태그가 없어 설치할 수 없으므로 릴리즈로 세지 않는다. 최신 항목이
+        # 초안일 수 있어 1개가 아니라 100개를 받아 확인한다.
+        url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases?per_page=100"
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status == 200:
                 data = await resp.json()
-                if data:
+                if any(isinstance(r, dict) and not r.get("draft") for r in data):
                     return True
         url = f"{_GITHUB_API}/repos/{_repo(repo)}/tags?per_page=1"
         async with self._session.get(url, headers=self._headers()) as resp:
@@ -508,26 +525,30 @@ class GitHubClient:
     async def _pick_branch_release(
         self, repo: str, releases: list, branch: str
     ) -> dict | None:
-        """releases(최신순) 중 branch 를 대상으로 한 첫 릴리즈를 고릅니다.
+        """releases(최신순) 중 branch 를 대상으로 한 첫 릴리즈를 고릅니다 (_release_targets 참고)."""
+        for release in releases:
+            # 초안(draft)은 태그가 아직 없어 다운로드할 수 없으므로 최신으로 고르지 않는다.
+            if not isinstance(release, dict) or release.get("draft"):
+                continue
+            if await self._release_targets(repo, release, branch):
+                return release
+        return None
+
+    async def _release_targets(self, repo: str, release: dict, branch: str) -> bool:
+        """릴리즈가 branch 를 대상으로 하는지 판정합니다.
 
         target_commitish 가 branch 이름이면 그 릴리즈입니다. 릴리스 워크플로처럼 커밋 SHA를
         대상으로 만든 릴리즈는 GitHub 가 브랜치를 기록하지 않으므로, 워크플로가 도는 기본 브랜치의
         릴리즈로 봅니다. 다른 브랜치는 그 커밋을 이력에 품고 있어도 고르지 않습니다(그 브랜치의 코드가 아님).
         """
-        for release in releases:
-            # 초안(draft)은 태그가 아직 없어 다운로드할 수 없으므로 최신으로 고르지 않는다.
-            if not isinstance(release, dict) or release.get("draft"):
-                continue
-            target = release.get("target_commitish")
-            if target == branch:
-                return release
-            if (
-                isinstance(target, str)
-                and _FULL_SHA.fullmatch(target)
-                and await self._default_branch(repo) == branch
-            ):
-                return release
-        return None
+        target = release.get("target_commitish")
+        if target == branch:
+            return True
+        return bool(
+            isinstance(target, str)
+            and _FULL_SHA.fullmatch(target)
+            and await self._default_branch(repo) == branch
+        )
 
     async def _default_branch(self, repo: str) -> str:
         """저장소의 기본 브랜치. 한 번 조회하면 이 클라이언트가 기억합니다.
@@ -801,8 +822,12 @@ class GitHubClient:
         # 매칭하지 못해 릴리즈가 실제로 존재해도 404가 반환된다.
         url = f"{_GITHUB_API}/repos/{_repo(repo)}/releases/tags/{quote(tag, safe='')}"
         async with self._session.get(url, headers=self._headers()) as resp:
-            if resp.status != 200:
+            # 404만 '릴리즈 없음'이다. 인증·한도·서버 오류를 빈 목록으로 돌려주면
+            # '.js 파일이 없다'고 잘못 안내한다.
+            if resp.status == 404:
                 return []
+            if resp.status != 200:
+                raise _api_error("릴리즈 asset 조회", repo, resp.status)
             data = await resp.json()
             assets = []
             for a in data.get("assets", []):
