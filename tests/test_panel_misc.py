@@ -128,6 +128,7 @@ class TestReadmeBranch:
         script = "\n".join([
             _panel_function(HTML, "openReadmeModal"),
             """
+            let _readmeRequest = 0;
             const sent = [];
             const els = {};
             const $el = id => (els[id] = els[id] || { classList: { add() {} }, set textContent(v) {}, set innerHTML(v) {} });

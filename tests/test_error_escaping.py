@@ -157,6 +157,7 @@ CASES = {
         "script": _COMMON
         + f"async function wsSend() {{ throw new Error({_P}); }}"
         + "function renderMarkdownSafe(c) { return c; }"
+        + "let _readmeRequest = 0;"
         + _function_source("openReadmeModal")
         + "openReadmeModal('o/r', 'n');",
     },
