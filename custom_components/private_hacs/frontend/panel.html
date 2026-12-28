@@ -1498,7 +1498,8 @@ async function refreshAll() {
 let _releaseModalState = { componentId: null, branch: null, name: null, releases: [], selectedTag: null, installedVersion: null };
 
 async function openReleaseModal(componentId, branch, name, installedVersion) {
-  _releaseModalState = { componentId, branch, name, releases: [], selectedTag: null, installedVersion };
+  // 창을 닫거나 다시 열면 상태 객체가 바뀐다. 그 뒤에 온 이 조회의 결과는 버린다.
+  const state = _releaseModalState = { componentId, branch, name, releases: [], selectedTag: null, installedVersion };
   console.log('[Private HACS] openReleaseModal installedVersion:', installedVersion);
   $el('releaseSelectTitle').textContent = name + ' (' + branch + ') — 버전 선택';
   $el('releaseInstallBtn').disabled = true;
@@ -1509,11 +1510,13 @@ async function openReleaseModal(componentId, branch, name, installedVersion) {
       type: 'call_service', domain: 'private_hacs', service: 'get_releases',
       service_data: { component_id: componentId, branch }, return_response: true,
     });
+    if (state !== _releaseModalState) return;
     if (res.error) throw new Error(res.error.message || '조회 실패');
     const releases = ((res.result && res.result.response) || res.response || res.result || {}).releases || [];
     _releaseModalState.releases = releases;
     renderReleaseList(releases, installedVersion);
   } catch (err) {
+    if (state !== _releaseModalState) return;
     $el('releaseList').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>' + esc(err.message) + '</p></div>';
   }
 }
@@ -1579,7 +1582,7 @@ function closeReleaseModal() {
 let _branchChangeState = { componentId: null, branch: null, name: null, repoUrl: null, selectedBranch: null };
 
 async function openBranchChangeModal(componentId, branch, name, repoUrl) {
-  _branchChangeState = { componentId, branch, name, repoUrl, selectedBranch: null };
+  const state = _branchChangeState = { componentId, branch, name, repoUrl, selectedBranch: null };
   $el('branchChangeTitle').textContent = name + ' (' + branch + ') — 추적 브랜치 변경';
   $el('branchChangeOkBtn').disabled = true;
   $el('branchChangeList').innerHTML = '<div class="branch-loading"><div class="spinner"></div>브랜치 목록 불러오는 중...</div>';
@@ -1595,10 +1598,12 @@ async function openBranchChangeModal(componentId, branch, name, repoUrl) {
       type: 'call_service', domain: 'private_hacs', service: 'get_repo_info',
       service_data: { repo: repoUrl }, return_response: true,
     });
+    if (state !== _branchChangeState) return;
     if (res.error) throw new Error(res.error.message || '조회 실패');
     const info = (res.result && res.result.response) || res.response || {};
     renderBranchChangeList(info.branches || []);
   } catch (err) {
+    if (state !== _branchChangeState) return;
     $el('branchChangeList').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>' + esc(err.message) + '</p></div>';
   }
 }
@@ -1662,7 +1667,10 @@ function closeBranchChangeModal() {
 }
 
 // ── README 모달 ──
+let _readmeRequest = 0;   // 창을 열거나 닫을 때마다 올린다. 최신 순번이 아닌 조회 결과는 버린다.
+
 async function openReadmeModal(repoUrl, name, branch) {
+  const request = ++_readmeRequest;
   $el('readmeTitle').textContent = name;
   $el('readmeContent').innerHTML = '<div class="loading"><div class="spinner"></div><div>README 불러오는 중...</div></div>';
   $el('readmeModal').classList.add('open');
@@ -1671,6 +1679,7 @@ async function openReadmeModal(repoUrl, name, branch) {
       type: 'call_service', domain: 'private_hacs', service: 'get_readme',
       service_data: branch ? { repo: repoUrl, branch } : { repo: repoUrl }, return_response: true,
     });
+    if (request !== _readmeRequest) return;
     if (res.error) throw new Error(res.error.message || '조회 실패');
     const readme = (res.result && res.result.response) || res.response || res.result || {};
     const box = $el('readmeContent');
@@ -1678,10 +1687,14 @@ async function openReadmeModal(repoUrl, name, branch) {
     bindReadmeAnchors(box);
     loadReadmeImages(repoUrl, decorateReadme(box, repoUrl, branch, readme.path));
   } catch (err) {
+    if (request !== _readmeRequest) return;
     $el('readmeContent').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>' + esc(err.message) + '</p></div>';
   }
 }
-function closeReadmeModal() { $el('readmeModal').classList.remove('open'); }
+function closeReadmeModal() {
+  _readmeRequest++;
+  $el('readmeModal').classList.remove('open');
+}
 
 // ── 저장소 추가 모달 ──
 function _parseRepoInput(val) {
