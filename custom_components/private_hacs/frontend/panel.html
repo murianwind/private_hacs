@@ -1079,6 +1079,8 @@ const README_SANITIZE_OPTIONS = {
   FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'optgroup',
                 'video', 'audio', 'source', 'dialog'],
   FORBID_ATTR: ['style', 'class', 'id', 'name'],
+  // data-act 같은 속성이 남으면 README 링크 클릭이 패널 동작(설치 등)을 실행한다.
+  ALLOW_DATA_ATTR: false,
 };
 function renderMarkdownSafe(content) {
   if (window.marked && typeof marked.parse === 'function' && window.DOMPurify) {
@@ -1924,15 +1926,17 @@ const PANEL_ACTIONS = {
 function bindPanelActions(root) {
   if (!root || root._privateHacsActionsBound) return;
   root._privateHacsActionsBound = true;
+  // README 영역은 외부 저장소가 정한 내용이므로 그 안의 요소는 동작을 실행하지 못한다.
+  const isPanelAction = el => !!el && root.contains(el) && !el.closest('#readmeContent');
   root.addEventListener('click', e => {
     const el = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
-    if (!el || !root.contains(el)) return;
+    if (!isPanelAction(el)) return;
     e.preventDefault();
     runPanelAction(el.dataset.act, el.dataset.args, PANEL_ACTIONS, []);
   });
   root.addEventListener('change', e => {
     const el = e.target && e.target.closest ? e.target.closest('[data-change-act]') : null;
-    if (!el || !root.contains(el)) return;
+    if (!isPanelAction(el)) return;
     runPanelAction(el.dataset.changeAct, el.dataset.changeArgs, PANEL_ACTIONS, [el.checked]);
   });
 }
