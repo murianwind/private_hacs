@@ -953,7 +953,6 @@ function branchRowHTML(r) {
   const releaseLink = r.release_url
     ? '<a href="' + esc(r.release_url) + '" target="_blank" class="release-link">' + linkLabel + '</a>' : '';
 
-  const isReleaseType = r.latest_type === 'release' || r.latest_type === 'tag';
   // commit 모드는 릴리즈를 아예 조회하지 않으므로 latest_type만으로는
   // "릴리즈가 진짜 없는지" 판단할 수 없다(사용자가 의도적으로 commit을
   // 선택했을 뿐 릴리즈가 있을 수도 있음). coordinator가 캐시해둔
@@ -1008,7 +1007,8 @@ function branchRowHTML(r) {
       + '<button class="btn btn-danger btn-sm" ' + actAttrs('uninstall', r.component_id, r.branch, r.name) + '>컴포넌트 삭제</button>'
       + '<button class="btn btn-ghost btn-sm btn-remove" ' + actAttrs('removeRepo', r.component_id, r.branch, r.name) + '>등록 해제</button>';
   } else {
-    const reinstallBtn = isReleaseType
+    // 태그가 최신인 브랜치는 대상 릴리즈가 없어 버전 선택 창이 비므로 최신 태그를 바로 재설치한다.
+    const reinstallBtn = r.latest_type === 'release'
       ? '<button class="btn btn-ghost btn-sm" ' + actAttrs('openReleaseModal', r.component_id, r.branch, r.name, r.installed_version || '') + '>🔄 재설치</button>'
       : '<button class="btn btn-ghost btn-sm" ' + actAttrs('reinstall', r.component_id, r.branch, r.name) + '>🔄 재설치</button>';
     actions = reinstallBtn
